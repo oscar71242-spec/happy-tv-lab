@@ -1,0 +1,64 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// 簽章金鑰只由建置環境臨時提供，不存放在專案內。
+val testKeystore: String? = System.getenv("HAPPYTV_KEYSTORE")
+
+android {
+    namespace = "io.github.oscar71242spec.happytv"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "io.github.oscar71242spec.happytv.lab"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0-stage-a"
+    }
+
+    signingConfigs {
+        if (testKeystore != null) {
+            create("ephemeral") {
+                storeFile = file(testKeystore)
+                storePassword = System.getenv("HAPPYTV_STORE_PASSWORD")
+                keyAlias = "happytv-test"
+                keyPassword = System.getenv("HAPPYTV_STORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = signingConfigs.findByName("ephemeral")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+}
+
+kotlin { jvmToolchain(17) }
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2025.10.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.tv:tv-material:1.0.1")
+    implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    implementation("androidx.core:core-ktx:1.17.0")
+    testImplementation("junit:junit:4.13.2")
+}
