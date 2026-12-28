@@ -2,7 +2,7 @@ name: 建置與檢查
 on:
   push:
     branches: ["claude/**"]
-    tags: ["t[0-9]+"]  # 只有經負責人同意後才建立這種標籤，用來公開測試版
+    tags: ["t[0-9]+"]  # 由負責人在 GitHub 發布頁建立，用來公開測試版
   pull_request:
 permissions:
   contents: read
@@ -100,5 +100,6 @@ jobs:
             echo
             echo '```'; cat dist/report.txt; echo '```'
           } > notes.md
-          gh release create "$TAG" dist/tv.apk dist/report.txt -R "$GITHUB_REPOSITORY" \
-            --prerelease --verify-tag --title "幸福電視 測試版 $TAG" --notes-file notes.md
+          # 發布頁由負責人建立；這裡只補上通過檢查的檔案與說明，不覆蓋既有檔案。
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --notes-file notes.md
+          gh release upload "$TAG" dist/tv.apk dist/report.txt -R "$GITHUB_REPOSITORY"
