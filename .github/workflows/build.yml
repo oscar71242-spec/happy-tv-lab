@@ -2,6 +2,7 @@ name: 建置與檢查
 on:
   push:
     branches: ["claude/**"]
+    tags: ["t[0-9]+"]  # 只有經負責人同意後才建立這種標籤，用來公開測試版
   pull_request:
 permissions:
   contents: read
@@ -41,7 +42,10 @@ jobs:
             "$BT/apksigner" verify --print-certs "$APK"
             sha256sum "$APK"; ls -l "$APK"
             echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } | tee report.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p dist
+          cp "$APK" dist/tv.apk
+          grep -v '```' report.txt | sed "s#$APK#tv.apk#g" > dist/report.txt
       - name: 安裝截圖檢查工具
         run: sudo apt-get install -y -q python3-pil
       - name: 允許模擬器使用硬體加速
@@ -66,3 +70,35 @@ jobs:
           path: tv-screens
           retention-days: 7
           if-no-files-found: ignore
+      - name: 交給公開步驟（只在公開測試版時）
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: dist
+          retention-days: 1
+          if-no-files-found: error
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build  # 所有檢查與模擬電視測試通過後才會執行
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: release-files, path: dist }
+      - name: 公開測試版
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            echo "幸福電視階段 A 測試版。獨立、離線、不要求使用者權限；不會成為主畫面，也不會自動啟動。"
+            echo
+            echo "已通過雲端模擬電視（Android 12）測試，尚未在實體電視盒驗證。安裝新版前請先移除舊版。"
+            echo
+            echo '```'; cat dist/report.txt; echo '```'
+          } > notes.md
+          gh release create "$TAG" dist/tv.apk dist/report.txt -R "$GITHUB_REPOSITORY" \
+            --prerelease --verify-tag --title "幸福電視 測試版 $TAG" --notes-file notes.md
