@@ -3,10 +3,12 @@ package io.github.oscar71242spec.happytv
 import android.os.Build
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -52,13 +55,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.tv.material3.Border
-import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.LocalContentColor
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
@@ -337,34 +338,36 @@ private fun Info(name: String, value: String) {
 private fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     TvButton(onClick, modifier) {
         Box(Modifier.padding(horizontal = 26.dp, vertical = 14.dp), Alignment.Center) {
-            Label(text, 22.sp, FontWeight.SemiBold)
+            Label(text, 22.sp, FontWeight.SemiBold, LocalContentColor.current)
         }
     }
 }
 
+/**
+ * 遙控器按鈕。外觀直接取決於焦點狀態（同步更新），
+ * 避免「已選取但沒有亮框」；沒有焦點時一定不會顯示框。
+ */
 @Composable
 private fun TvButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = ClickableSurfaceDefaults.shape(CardShape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Panel,
-            contentColor = Cream,
-            focusedContainerColor = PanelFocused,
-            focusedContentColor = CreamFocused,
-            pressedContainerColor = PanelFocused,
-            pressedContentColor = CreamFocused,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
-        border = ClickableSurfaceDefaults.border(
-            focusedBorder = Border(BorderStroke(2.dp, Amber), shape = CardShape),
-        ),
-    ) { content() }
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(120), label = "focus")
+    Box(
+        modifier
+            .zIndex(if (focused) 1f else 0f)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .background(if (focused) PanelFocused else Panel, CardShape)
+            .border(2.dp, if (focused) Amber else Color.Transparent, CardShape)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(interactionSource = null, indication = null, onClick = onClick),
+    ) {
+        CompositionLocalProvider(LocalContentColor provides if (focused) CreamFocused else Cream) {
+            content()
+        }
+    }
 }
 
 @Composable
