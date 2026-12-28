@@ -1,4 +1,7 @@
-"""在雲端模擬電視上，用遙控器按鍵操作 App 並截圖。只用於模擬器，不連接真實電視。"""
+"""在雲端模擬電視上，用遙控器按鍵操作 App 並截圖。只用於模擬器，不連接真實電視。
+
+讀不到狀態時一律視為不通過。用法：tv_test.py 要測試的.apk
+"""
 import io
 import re
 import subprocess
@@ -9,10 +12,14 @@ from pathlib import Path
 
 from PIL import Image
 
+from focus_frame import has_any_edge, has_frame, side_coverage
+
 PKG = "io.github.oscar71242spec.happytv.lab"
 ACTIVITY = f"{PKG}/io.github.oscar71242spec.happytv.MainActivity"
 OUT = Path("tv-screens")
 CARDS = ["影音", "音樂", "家庭", "寵物", "遊戲", "設定"]
+COMPONENT = r"([\w.]+/[\w.$]+)"
+shots = []
 
 
 def adb(*args, binary=False):
@@ -25,30 +32,14 @@ def keys(*names):
     time.sleep(1.2)
 
 
-def start():
-    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
-    time.sleep(4)
-
-
-def screen():
-    for _ in range(5):
-        adb("shell", "rm", "-f", "/sdcard/ui.xml")
-        adb("shell", "uiautomator dump /sdcard/ui.xml || true")
-        xml = adb("shell", "cat /sdcard/ui.xml 2>/dev/null || true")
-        if "<hierarchy" in xml:
-            root = ET.fromstring(xml[xml.index("<hierarchy"):])
-            texts = [n.get("text") for n in root.iter("node") if n.get("text")]
-            focused = [
-                m.get("text") for n in root.iter("node") if n.get("focused") == "true"
-                for m in n.iter("node") if m.get("text")
-            ]
-            return texts, focused
-        time.sleep(1)
-    raise RuntimeError("讀不到畫面內容")
+def capture():
+    return Image.open(io.BytesIO(adb("exec-out", "screencap", "-p", binary=True))).convert("RGB")
 
 
 def shot(name):
-    (OUT / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
+    image = capture()
+    image.save(OUT / f"{name}.jpg", quality=88)
+    shots.append(image.resize((960, 540)))
 
 
 def expect(label, ok, detail=""):
@@ -58,99 +49,173 @@ def expect(label, ok, detail=""):
         sys.exit(1)
 
 
-def expect_focus(label, name):
-    _, focused = screen()
-    expect(label, focused == [name], f"焦點在 {focused}")
-
-
-def expect_visible_focus(label):
-    """焦點按鈕周圍必須真的畫出琥珀色框，不能只有系統認為已選取。"""
-    screen()
-    root = ET.fromstring(adb("shell", "cat /sdcard/ui.xml").strip())
-    nodes = [n for n in root.iter("node") if n.get("focused") == "true"]
-    expect(f"{label}：只有一個焦點", len(nodes) == 1, str(len(nodes)))
-    x0, y0, x1, y1 = map(int, re.findall(r"\d+", nodes[0].get("bounds")))
-    image = Image.open(io.BytesIO(adb("exec-out", "screencap", "-p", binary=True))).convert("RGB")
-    area = image.crop((max(x0 - 10, 0), max(y0 - 10, 0), x1 + 10, y1 + 10))
-    amber = sum(abs(r - 255) + abs(g - 198) + abs(b - 109) < 30 for r, g, b in area.getdata())
-    needed = (x1 - x0 + y1 - y0) * 2  # 框寬 4px，至少要看到一半
-    expect(f"{label}：看得到琥珀色框", amber >= needed * 2, f"{amber} 點，至少 {needed * 2}")
+def full_name(component):
+    package, name = component.split("/")
+    return f"{package}/{package + name if name.startswith('.') else name}"
 
 
 def foreground():
-    m = re.search(r"mResumedActivity.*|topResumedActivity.*", adb("shell", "dumpsys", "activity", "activities"))
-    return m[0] if m else ""
+    """目前最上層的畫面；讀不到就丟出錯誤，不當成已離開。"""
+    for _ in range(10):
+        text = adb("shell", "dumpsys", "activity", "activities")
+        found = {full_name(c) for c in re.findall(
+            r"(?:topResumedActivity|mResumedActivity)[=:]\s*ActivityRecord\{\S+ u\d+ " + COMPONENT, text)}
+        if len(found) == 1:
+            return found.pop()
+        time.sleep(1)
+    raise RuntimeError("讀不到前景畫面")
 
 
+def wait_foreground(target):
+    current = ""
+    for _ in range(10):
+        current = foreground()
+        if current == target:
+            break
+        time.sleep(1)
+    return current
+
+
+def start():
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    expect("App 在前景", wait_foreground(ACTIVITY) == ACTIVITY)
+    time.sleep(3)
+
+
+def screen():
+    for _ in range(5):
+        adb("shell", "rm", "-f", "/sdcard/ui.xml")
+        adb("shell", "uiautomator dump /sdcard/ui.xml || true")
+        xml = adb("shell", "cat /sdcard/ui.xml 2>/dev/null || true")
+        if "<hierarchy" in xml:
+            nodes = list(ET.fromstring(xml[xml.index("<hierarchy"):]).iter("node"))
+            if any(n.get("package") == PKG for n in nodes):
+                return nodes
+        time.sleep(1)
+    raise RuntimeError("讀不到 App 畫面內容")
+
+
+def texts(nodes):
+    return [n.get("text") for n in nodes if n.get("text")]
+
+
+def label_of(node):
+    return "".join(m.get("text") or "" for m in node.iter("node"))
+
+
+def bounds(node):
+    return tuple(map(int, re.findall(r"\d+", node.get("bounds"))))
+
+
+def expect_focus(label, name, buttons=None):
+    """系統焦點正確，四邊真的有亮框，而且其他按鈕都沒有框。"""
+    nodes = screen()
+    image = capture()
+    focused = [n for n in nodes if n.get("focused") == "true"]
+    expect(f"{label}：焦點在{name}", [label_of(n) for n in focused] == [name],
+           str([label_of(n) for n in focused]))
+    expect(f"{label}：四邊亮框", has_frame(image, bounds(focused[0])),
+           f"{bounds(focused[0])} {side_coverage(image, bounds(focused[0]))}")
+    others = [n for n in nodes if n.get("clickable") == "true" and n is not focused[0]]
+    if buttons is not None:
+        expect(f"{label}：按鈕數量正確", len(others) + 1 == buttons, str(len(others) + 1))
+    wrong = [label_of(n) for n in others if has_any_edge(image, bounds(n))]
+    expect(f"{label}：其他按鈕沒有框", not wrong, str(wrong))
+
+
+def go_to(index, current):
+    step = "DPAD_RIGHT" if index > current else "DPAD_LEFT"
+    if index != current:
+        keys(*[step] * abs(index - current))
+
+
+apk = sys.argv[1]
 OUT.mkdir(exist_ok=True)
-adb("install", "app/build/outputs/apk/release/app-release.apk")
+
+# 安裝前先獨立查出系統桌面，並確認按主畫面鍵真的會到那裡。
+resolved = re.findall(rf"(?m)^{COMPONENT}\s*$", adb(
+    "shell", "cmd", "package", "resolve-activity", "--brief",
+    "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"))
+expect("查得到系統桌面", len(resolved) == 1, str(resolved))
+home = full_name(resolved[0])
+print(f"系統桌面：{home}", flush=True)
+expect("系統桌面不是本 App", not home.startswith(PKG))
+keys("HOME")
+now = wait_foreground(home)
+expect("安裝前主畫面鍵到系統桌面", now == home, now)
+
+adb("install", apk)
 adb("logcat", "-c")
 start()
-texts, _ = screen()
-expect("首頁有六張卡片", all(c in texts for c in CARDS), str(texts))
-expect_focus("開啟時焦點在影音", "影音")
-expect_visible_focus("首頁")
-shot("1-home")
-keys("DPAD_LEFT")
-expect_focus("最左邊再按左不越界", "影音")
-keys("DPAD_UP")
-expect_focus("按上焦點不消失", "影音")
-keys("DPAD_DOWN")
-expect_focus("按下焦點不消失", "影音")
+expect("首頁有六張卡片", all(c in texts(screen()) for c in CARDS))
+expect_focus("首次開啟", "影音", 6)
+shot("01-home-left")
+for key in ("DPAD_LEFT", "DPAD_UP", "DPAD_DOWN"):
+    keys(key)
+    expect_focus(f"最左邊按 {key}", "影音", 6)
 for card in CARDS[1:]:
     keys("DPAD_RIGHT")
-    expect_focus(f"向右移到{card}", card)
+    expect_focus("向右移動", card, 6)
 keys("DPAD_RIGHT")
-expect_focus("最右邊再按右不越界", "設定")
-shot("2-focus-right")
+expect_focus("最右邊再向右", "設定", 6)
+shot("02-home-right")
 
 keys("DPAD_CENTER")
-texts, _ = screen()
-expect("設定頁可開啟", "設定與測試" in texts, str(texts))
-expect_visible_focus("設定頁")
+expect("設定頁可開啟", "設定與測試" in texts(screen()))
+expect_focus("設定頁", "返回首頁", 2)
+shot("03-settings")
 keys("DPAD_RIGHT")
-texts, focused = screen()
-expect("按鍵測試有記錄", any("DPAD_RIGHT" in t for t in texts), str(texts))
-expect("可移到離開按鈕", focused == ["離開幸福電視"], str(focused))
-shot("3-settings")
+expect("按鍵測試有記錄", any("DPAD_RIGHT" in t for t in texts(screen())))
+expect_focus("設定頁向右", "離開幸福電視", 2)
+shot("04-settings-exit")
 keys("BACK")
-expect_focus("返回後焦點回到設定", "設定")
-expect_visible_focus("從設定返回首頁")
+expect_focus("從設定返回", "設定", 6)
 
-keys("DPAD_LEFT", "DPAD_LEFT")
-keys("DPAD_CENTER")
-texts, _ = screen()
-expect("示範頁清楚標示", "示範頁面" in texts, str(texts))
-expect_visible_focus("示範頁")
-shot("4-demo")
-keys("DPAD_CENTER")
-expect_focus("用按鈕返回後焦點回到寵物", "寵物")
-expect_visible_focus("從示範頁返回首頁")
-shot("5-return-home")
+position = 5
+for index, card in reversed(list(enumerate(CARDS[:5]))):
+    go_to(index, position)
+    position = index
+    keys("DPAD_CENTER")
+    page = texts(screen())
+    expect(f"{card}示範頁內容正確", "示範頁面" in page and card in page, str(page))
+    expect_focus(f"{card}示範頁", "返回首頁", 1)
+    shot(f"{9 - index:02d}-demo-{['video', 'music', 'family', 'pets', 'games'][index]}")
+    keys("BACK" if index % 2 else "DPAD_CENTER")
+    expect_focus(f"從{card}返回", card, 6)
+shot("10-return-home")
 
 keys(*["DPAD_RIGHT"] * 15, *["DPAD_LEFT"] * 15)
-expect_focus("快速連按後焦點正常", "影音")
+expect_focus("快速連按後", "影音", 6)
 adb("shell", "input", "keyevent", "--longpress", "KEYCODE_DPAD_RIGHT")
 time.sleep(1)
-_, focused = screen()
-expect("長按後焦點仍在卡片上", len(focused) == 1 and focused[0] in CARDS, str(focused))
+name = next((label_of(n) for n in screen() if n.get("focused") == "true"), "")
+expect("長按後焦點仍在卡片上", name in CARDS, name)
+expect_focus("長按後", name, 6)
 
 keys("HOME")
-expect("主畫面鍵回到系統桌面", PKG not in foreground(), foreground())
+now = wait_foreground(home)
+expect("主畫面鍵回到系統桌面", now == home, now)
 start()
-_, focused = screen()
-expect("回到 App 後焦點仍在", len(focused) == 1, str(focused))
-expect_visible_focus("從系統桌面回到 App")
+expect_focus("從系統桌面回來", name, 6)
 adb("shell", "am", "force-stop", PKG)
+now = wait_foreground(home)
+expect("強制關閉後回到系統桌面", now == home, now)
 start()
-expect_focus("完全關閉後可重新開啟", "影音")
+expect_focus("完全關閉後重開", "影音", 6)
 
-keys(*["DPAD_RIGHT"] * 5)
+go_to(5, 0)
 keys("DPAD_CENTER")
 keys("DPAD_RIGHT")
 keys("DPAD_CENTER")
-expect("離開按鈕有效", PKG not in foreground(), foreground())
+now = wait_foreground(home)
+expect("離開按鈕回到系統桌面", now == home, now)
 crash = adb("logcat", "-d", "-b", "crash")
 expect("沒有當機紀錄", PKG not in crash, crash[-1500:])
+expect("安裝紀錄存在", f"package:{PKG}" in adb("shell", "pm", "list", "packages").split())
 adb("uninstall", PKG)
-expect("可完整移除", PKG not in adb("shell", "pm", "list", "packages"))
+expect("可完整移除", f"package:{PKG}" not in adb("shell", "pm", "list", "packages").split())
+
+sheet = Image.new("RGB", (1920, 540 * ((len(shots) + 1) // 2)))
+for i, image in enumerate(shots):
+    sheet.paste(image, ((i % 2) * 960, i // 2 * 540))
+sheet.save(OUT / "all.jpg", quality=80)
