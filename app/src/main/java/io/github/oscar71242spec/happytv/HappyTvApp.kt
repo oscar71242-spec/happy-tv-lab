@@ -30,6 +30,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -147,8 +148,8 @@ private fun Landscape() {
                 drawCircle(Color(0xFFFFE9BF), radius = h * .045f, center = sun)
                 drawPath(far, Color(0xFF6B5A4C))
                 drawPath(middle, Color(0xFF3D4A35))
-                drawPath(near, Color(0xFF22301F))
                 drawPath(trunk, Color(0xFF3A2A1E))
+                drawPath(near, Color(0xFF22301F))
                 crown.forEach { (x, y, r) ->
                     drawCircle(Color(0xFF26391F), h * r, Offset(w * x, h * y))
                 }
@@ -173,6 +174,18 @@ private fun Stage(content: @Composable BoxScope.() -> Unit) {
     }
 }
 
+/**
+ * 等第一格畫面完成再取得焦點。太早取得時，按鈕還沒開始監聽焦點變化，
+ * 會變成「已選取，但沒有亮框」。
+ */
+@Composable
+private fun InitialFocus(target: FocusRequester) {
+    LaunchedEffect(target) {
+        withFrameNanos { }
+        target.requestFocus()
+    }
+}
+
 @Composable
 private fun HomeScreen(
     lastCard: HomeCard,
@@ -181,7 +194,7 @@ private fun HomeScreen(
 ) {
     val requesters = remember { HomeCard.entries.associateWith { FocusRequester() } }
     val initial = remember { lastCard }
-    LaunchedEffect(Unit) { requesters.getValue(initial).requestFocus() }
+    InitialFocus(requesters.getValue(initial))
 
     Stage {
         Row(
@@ -240,7 +253,7 @@ private fun Clock(modifier: Modifier = Modifier) {
 @Composable
 private fun DemoScreen(card: HomeCard, onBack: () -> Unit) {
     val back = remember { FocusRequester() }
-    LaunchedEffect(Unit) { back.requestFocus() }
+    InitialFocus(back)
     Stage {
         Column(
             Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 27.dp),
@@ -260,7 +273,7 @@ private fun DemoScreen(card: HomeCard, onBack: () -> Unit) {
 private fun SettingsScreen(onBack: () -> Unit, onExit: () -> Unit) {
     val back = remember { FocusRequester() }
     var lastKey by remember { mutableStateOf("請按遙控器任一按鍵") }
-    LaunchedEffect(Unit) { back.requestFocus() }
+    InitialFocus(back)
 
     Box(
         Modifier

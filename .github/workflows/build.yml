@@ -42,6 +42,8 @@ jobs:
             sha256sum "$APK"; ls -l "$APK"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 安裝截圖檢查工具
+        run: sudo apt-get install -y -q python3-pil
       - name: 允許模擬器使用硬體加速
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -55,7 +57,7 @@ jobs:
           arch: x86
           profile: tv_1080p
           disable-animations: true
-          script: python3 scripts/tv_test.py
+          script: /usr/bin/python3 scripts/tv_test.py
       - name: 保存模擬畫面（不含 APK）
         if: always()
         uses: actions/upload-artifact@v4
