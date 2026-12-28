@@ -4,13 +4,13 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-enum class HomeCard(val title: String, val mark: String, val about: String) {
-    VIDEO("影音", "▶", "未來放置已安裝影音 App 的捷徑。"),
-    MUSIC("音樂", "♪", "未來放置音樂與背景聲音。"),
-    FAMILY("家庭", "⌂", "未來放置家庭留言與行程。"),
-    PETS("寵物", "♥", "未來放置寵物的照片與回憶。"),
-    GAMES("遊戲", "◆", "未來放置遊戲入口。"),
-    SETTINGS("設定", "≡", "");
+enum class HomeCard(val title: String, val about: String) {
+    VIDEO("影音", "未來放置已安裝影音 App 的捷徑。"),
+    MUSIC("音樂", "未來放置音樂與背景聲音。"),
+    FAMILY("家庭", "未來放置家庭留言與行程。"),
+    PETS("寵物", "未來放置寵物的照片與回憶。"),
+    GAMES("遊戲", "未來放置遊戲入口。"),
+    SETTINGS("設定", "");
 
     companion object {
         /** 還原上次畫面；內容不明時回到首頁，不會當機。 */

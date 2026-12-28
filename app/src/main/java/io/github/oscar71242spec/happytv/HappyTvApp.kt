@@ -4,18 +4,22 @@ import android.os.Build
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -36,6 +40,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -49,18 +56,20 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 
-private val Night = Color(0xFF0B1424)
-private val Panel = Color(0xE61A2740)
-private val PanelFocused = Color(0xFF2C3D5C)
-private val Amber = Color(0xFFFFB547)
-private val Cream = Color(0xFFF5EEE3)
-private val Muted = Color(0xFFC3C9D4)
-private val CardShape = RoundedCornerShape(14.dp)
+private val Night = Color(0xFF0A111C)
+private val Panel = Color(0xFF252A32)
+private val PanelFocused = Color(0xFF42362B)
+private val Amber = Color(0xFFFFC66D)
+private val Cream = Color(0xFFF5F2ED)
+private val CreamFocused = Color(0xFFFFF5E6)
+private val Muted = Color(0xFFD6D9DF)
+private val CardShape = RoundedCornerShape(12.dp)
 
 @Composable
 fun HappyTvApp(onExit: () -> Unit) {
@@ -86,39 +95,82 @@ fun HappyTvApp(onExit: () -> Unit) {
     }
 }
 
-/** 原創風景：只有靜態圖形，尺寸不變時不重新計算。 */
+/** 原創風景：暮色山丘與橘子樹。只有靜態圖形，尺寸不變時不重新計算。 */
 @Composable
 private fun Landscape() {
     Spacer(
         Modifier.fillMaxSize().drawWithCache {
-            fun ridge(vararg points: Pair<Float, Float>) = Path().apply {
-                moveTo(0f, size.height)
-                points.forEach { (x, y) -> lineTo(x * size.width, y * size.height) }
-                lineTo(size.width, size.height)
+            val w = size.width
+            val h = size.height
+            fun hill(y0: Float, c1: Float, c2: Float, y1: Float) = Path().apply {
+                moveTo(0f, h * y0)
+                cubicTo(w * .3f, h * c1, w * .62f, h * c2, w, h * y1)
+                lineTo(w, h)
+                lineTo(0f, h)
                 close()
             }
             val sky = Brush.verticalGradient(
-                listOf(Color(0xFF0B1424), Color(0xFF22355A), Color(0xFF7A5A55)),
+                0f to Color(0xFF101925), .34f to Color(0xFF5B4A48), .62f to Color(0xFFE09A4E),
+                endY = h,
             )
-            val far = ridge(
-                0f to .60f, .14f to .46f, .27f to .57f, .43f to .38f, .58f to .55f,
-                .74f to .42f, .88f to .54f, 1f to .47f,
+            val sun = Offset(w * .60f, h * .47f)
+            val halo = Brush.radialGradient(
+                listOf(Color(0x99FFE0A0), Color.Transparent), center = sun, radius = h * .42f,
             )
-            val near = ridge(
-                0f to .72f, .18f to .62f, .36f to .72f, .55f to .60f, .78f to .71f, 1f to .61f,
+            val far = hill(.55f, .42f, .60f, .46f)
+            val middle = hill(.60f, .66f, .50f, .62f)
+            val near = hill(.74f, .60f, .72f, .64f)
+            val trunk = Path().apply {
+                moveTo(w * .795f, h * .70f)
+                cubicTo(w * .808f, h * .60f, w * .806f, h * .50f, w * .800f, h * .40f)
+                lineTo(w * .822f, h * .40f)
+                cubicTo(w * .820f, h * .50f, w * .822f, h * .60f, w * .838f, h * .70f)
+                close()
+            }
+            val crown = listOf(
+                Triple(.735f, .36f, .105f), Triple(.785f, .25f, .125f), Triple(.850f, .24f, .125f),
+                Triple(.895f, .35f, .110f), Triple(.815f, .37f, .125f),
+            )
+            val fruit = listOf(
+                .715f to .36f, .748f to .29f, .758f to .42f, .785f to .19f, .800f to .33f,
+                .826f to .43f, .842f to .20f, .855f to .34f, .884f to .27f, .905f to .39f,
+            )
+            val left = Brush.horizontalGradient(
+                0f to Night.copy(alpha = .78f), .58f to Color.Transparent, endX = w,
+            )
+            val bottom = Brush.verticalGradient(
+                .45f to Color.Transparent, .95f to Night.copy(alpha = .90f), endY = h,
             )
             onDrawBehind {
                 drawRect(sky)
-                drawCircle(
-                    Color(0xFFFFD9A0),
-                    radius = size.height * .045f,
-                    center = Offset(size.width * .74f, size.height * .22f),
-                )
-                drawPath(far, Color(0xFF2B3B5C))
-                drawPath(near, Color(0xFF14203A))
+                drawRect(halo)
+                drawCircle(Color(0xFFFFE9BF), radius = h * .045f, center = sun)
+                drawPath(far, Color(0xFF6B5A4C))
+                drawPath(middle, Color(0xFF3D4A35))
+                drawPath(near, Color(0xFF22301F))
+                drawPath(trunk, Color(0xFF3A2A1E))
+                crown.forEach { (x, y, r) ->
+                    drawCircle(Color(0xFF26391F), h * r, Offset(w * x, h * y))
+                }
+                crown.forEach { (x, y, r) ->
+                    drawCircle(Color(0xFF35502A), h * r * .72f, Offset(w * x - h * .02f, h * y - h * .02f))
+                }
+                fruit.forEach { (x, y) ->
+                    drawCircle(Color(0xFFF29A3A), h * .014f, Offset(w * x, h * y))
+                }
+                drawRect(left)
+                drawRect(bottom)
             }
         },
     )
+}
+
+/** 960x540 的設計畫面，置中放在任何比例的螢幕上。 */
+@Composable
+private fun Stage(content: @Composable BoxScope.() -> Unit) {
+    Box(Modifier.fillMaxSize(), Alignment.Center) {
+        Box(Modifier.requiredSize(960.dp, 540.dp), content = content)
+    }
 }
 
 @Composable
@@ -131,44 +183,45 @@ private fun HomeScreen(
     val initial = remember { lastCard }
     LaunchedEffect(Unit) { requesters.getValue(initial).requestFocus() }
 
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Clock()
-        Column {
-            Label("幸福電視", 26.sp, FontWeight.SemiBold)
-            Label("測試版：卡片內容皆為示範", 15.sp, color = Muted)
-            Spacer(Modifier.height(16.dp))
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                HomeCard.entries.forEach { card ->
-                    TvButton(
-                        onClick = { onOpen(card) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(150.dp)
-                            .focusRequester(requesters.getValue(card))
-                            .onFocusChanged { if (it.isFocused) onFocused(card) },
+    Stage {
+        Row(
+            Modifier.offset(56.dp, 38.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Label("幸福電視", 16.sp, FontWeight.SemiBold)
+            Label("HAPPY TV", 9.sp, FontWeight.Medium, Muted)
+        }
+        Clock(Modifier.offset(56.dp, 76.dp))
+        Row(
+            Modifier.offset(56.dp, 380.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            HomeCard.entries.forEach { card ->
+                TvButton(
+                    onClick = { onOpen(card) },
+                    modifier = Modifier
+                        .size(131.dp, 90.dp)
+                        .focusRequester(requesters.getValue(card))
+                        .onFocusChanged { if (it.isFocused) onFocused(card) },
+                ) {
+                    Row(
+                        Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(
-                            Modifier.fillMaxSize().padding(16.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Label(card.mark, 34.sp, color = Amber)
-                            Label(card.title, 24.sp, FontWeight.SemiBold)
-                        }
+                        CardIcon(card, Modifier.size(29.dp))
+                        Label(card.title, 17.sp, FontWeight.SemiBold, LocalContentColor.current)
                     }
                 }
             }
         }
+        Label("階段 A・介面示範", 11.sp, color = Muted, modifier = Modifier.offset(56.dp, 486.dp))
     }
 }
 
 @Composable
-private fun Clock() {
+private fun Clock(modifier: Modifier = Modifier) {
     val owner = LocalLifecycleOwner.current
     val now by produceState(LocalDateTime.now(), owner) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -178,9 +231,9 @@ private fun Clock() {
             }
         }
     }
-    Column {
-        Label(clockText(now), 64.sp, FontWeight.Light)
-        Label(dateText(now), 20.sp, color = Muted)
+    Column(modifier) {
+        Label(clockText(now), 56.sp, FontWeight.Medium)
+        Label(dateText(now), 16.sp, color = Muted)
     }
 }
 
@@ -188,16 +241,18 @@ private fun Clock() {
 private fun DemoScreen(card: HomeCard, onBack: () -> Unit) {
     val back = remember { FocusRequester() }
     LaunchedEffect(Unit) { back.requestFocus() }
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Label("示範頁面", 18.sp, FontWeight.SemiBold, Amber)
-        Label("${card.mark} ${card.title}", 52.sp, FontWeight.SemiBold)
-        Label(card.about, 22.sp, color = Muted)
-        Label("目前沒有實際功能。", 22.sp, color = Muted)
-        Spacer(Modifier.height(28.dp))
-        TextButton("返回首頁", onBack, Modifier.focusRequester(back))
+    Stage {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 27.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Label("示範頁面", 18.sp, FontWeight.SemiBold, Amber)
+            Label(card.title, 52.sp, FontWeight.SemiBold)
+            Label(card.about, 22.sp, color = Muted)
+            Label("目前沒有實際功能。", 22.sp, color = Muted)
+            Spacer(Modifier.height(28.dp))
+            TextButton("返回首頁", onBack, Modifier.focusRequester(back))
+        }
     }
 }
 
@@ -222,9 +277,10 @@ private fun SettingsScreen(onBack: () -> Unit, onExit: () -> Unit) {
             .background(Night.copy(alpha = .72f))
             // 最外圍的線：四邊都看得到，代表畫面沒有被電視裁切。
             .border(2.dp, Amber),
+        Alignment.Center,
     ) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp),
+            Modifier.requiredSize(960.dp, 540.dp).padding(horizontal = 56.dp, vertical = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Label("設定與測試", 40.sp, FontWeight.SemiBold)
@@ -287,13 +343,13 @@ private fun TvButton(
             containerColor = Panel,
             contentColor = Cream,
             focusedContainerColor = PanelFocused,
-            focusedContentColor = Cream,
+            focusedContentColor = CreamFocused,
             pressedContainerColor = PanelFocused,
-            pressedContentColor = Cream,
+            pressedContentColor = CreamFocused,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
         border = ClickableSurfaceDefaults.border(
-            focusedBorder = Border(BorderStroke(4.dp, Amber), shape = CardShape),
+            focusedBorder = Border(BorderStroke(2.dp, Amber), shape = CardShape),
         ),
     ) { content() }
 }
@@ -304,4 +360,61 @@ private fun Label(
     size: TextUnit,
     weight: FontWeight = FontWeight.Normal,
     color: Color = Cream,
-) = Text(text = text, fontSize = size, fontWeight = weight, color = color)
+    modifier: Modifier = Modifier,
+) = Text(text = text, modifier = modifier, fontSize = size, fontWeight = weight, color = color)
+
+/** 自行繪製的單色線條圖示，不使用任何品牌圖案。座標以 24x24 為準。 */
+@Composable
+private fun CardIcon(card: HomeCard, modifier: Modifier) {
+    val color = LocalContentColor.current
+    Canvas(modifier) {
+        val u = size.width / 24f
+        val line = Stroke(1.5f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun at(x: Float, y: Float) = Offset(x * u, y * u)
+        fun shape(close: Boolean, vararg p: Pair<Float, Float>) {
+            val path = Path()
+            p.forEachIndexed { i, (x, y) ->
+                if (i == 0) path.moveTo(x * u, y * u) else path.lineTo(x * u, y * u)
+            }
+            if (close) path.close()
+            drawPath(path, color, style = line)
+        }
+        fun ring(x: Float, y: Float, r: Float) = drawCircle(color, r * u, at(x, y), style = line)
+        when (card) {
+            HomeCard.VIDEO -> {
+                shape(true, 3f to 5f, 21f to 5f, 21f to 19f, 3f to 19f)
+                shape(true, 10f to 9f, 15f to 12f, 10f to 15f)
+            }
+            HomeCard.MUSIC -> {
+                ring(6.5f, 18f, 2.5f)
+                ring(17.5f, 16f, 2.5f)
+                shape(false, 9f to 18f, 9f to 6f, 20f to 4f, 20f to 16f)
+            }
+            HomeCard.FAMILY -> {
+                shape(false, 3f to 11f, 12f to 4f, 21f to 11f)
+                shape(false, 5.5f to 10f, 5.5f to 20f, 18.5f to 20f, 18.5f to 10f)
+                shape(false, 10f to 20f, 10f to 14f, 14f to 14f, 14f to 20f)
+            }
+            HomeCard.PETS -> {
+                ring(5f, 11f, 1.8f)
+                ring(9.5f, 6.5f, 1.8f)
+                ring(14.5f, 6.5f, 1.8f)
+                ring(19f, 11f, 1.8f)
+                ring(12f, 15.5f, 4f)
+            }
+            HomeCard.GAMES -> {
+                shape(true, 6f to 7f, 18f to 7f, 22f to 17f, 18f to 18f, 15f to 15f, 9f to 15f, 6f to 18f, 2f to 17f)
+                shape(false, 8f to 9.5f, 8f to 12.5f)
+                shape(false, 6.5f to 11f, 9.5f to 11f)
+                ring(16f, 11f, .7f)
+            }
+            HomeCard.SETTINGS -> {
+                listOf(6f to 9f, 12f to 15f, 18f to 8f).forEach { (y, x) ->
+                    shape(false, 3f to y, x - 2f to y)
+                    ring(x, y, 2f)
+                    shape(false, x + 2f to y, 21f to y)
+                }
+            }
+        }
+    }
+}
