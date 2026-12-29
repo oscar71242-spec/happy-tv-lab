@@ -48,9 +48,13 @@ if ($RehearsalPassword) {
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 # 只有目前登入的使用者可以打開這個資料夾。
-$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-icacls $OutDir /inheritance:r /grant:r "*${me}:(OI)(CI)F" | Out-Null
-if ($LASTEXITCODE) { throw "無法限制資料夾權限，沒有產生金鑰。" }
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = New-Object Security.AccessControl.DirectorySecurity
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, "FullControl", "ContainerInherit, ObjectInherit", "None", "Allow")))
+(Get-Item $OutDir).SetAccessControl($acl)
+$who = @((Get-Acl $OutDir).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value })
+if ($who.Count -ne 1 -or $who[0] -ne $me.Value) { throw "無法限制資料夾權限，沒有產生金鑰。" }
 $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=Happy TV" -KeyAlgorithm RSA -KeyLength 3072 `
     -HashAlgorithm SHA256 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(30) -CertStoreLocation "Cert:\CurrentUser\My"
 try {

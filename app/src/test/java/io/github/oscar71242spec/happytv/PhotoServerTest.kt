@@ -146,7 +146,7 @@ class PhotoServerTest {
         socket.getOutputStream().write(
             "POST /photo HTTP/1.1\r\nHost: ${s.host}\r\nOrigin: http://${s.host}\r\nX-Happy-Token: ${s.token}\r\nContent-Length: 900\r\n\r\nabc".toByteArray(),
         )
-        Thread.sleep(200)
+        repeat(60) { if (uploads().isEmpty()) Thread.sleep(50) }
         assertEquals(1, uploads().size)
         s.close()
         waitClosed(s)
@@ -354,7 +354,9 @@ class PhotoServerTest {
         }
         waitNoTemp()
         assertTrue(received.isEmpty())
-        assertEquals(200, status(post(s)))
+        // 上一張剛收尾時可能短暫回覆「請稍候」。
+        val next = generateSequence { status(post(s)).also { if (it == 503) Thread.sleep(50) } }.take(20).first { it != 503 }
+        assertEquals(200, next)
     }
 
     @Test fun slowUploadIsCutOff() {
