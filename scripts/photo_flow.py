@@ -79,7 +79,7 @@ def run(t):
         listening = sockets()
         expect("只有一個接收埠，綁定區域 IPv4",
                len(listening) == 1 and listening[0][1] == "0A" and re.fullmatch(
-                   r"(0{16}FFFF0{4})?[0-9A-F]{4}020A:[0-9A-F]{4}", listening[0][0]) is not None, str(listening))
+                   r"(0{16}FFFF0{4})?[0-9A-F]{2}02000A:[0-9A-F]{4}", listening[0][0]) is not None, str(listening))
         return m[1], m[2]
 
     def request(host, raw_head, file):
