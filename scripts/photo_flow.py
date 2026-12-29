@@ -23,7 +23,6 @@ def make_files(folder: Path):
     Image.new("1", (12000, 12000)).save(folder / "bomb.png")
     (folder / "fake.jpg").write_bytes(b"this is not a picture" * 100)
     (folder / "cut.jpg").write_bytes((folder / "green.jpg").read_bytes()[:9000])
-    (folder / "big.jpg").write_bytes(b"\0" * (21 * 1024 * 1024))
     (folder / "empty").write_bytes(b"")
 
 
@@ -34,7 +33,7 @@ def run(t):
     make_files(folder)
     adb("shell", "rm", "-rf", REMOTE)
     adb("push", str(folder), REMOTE)
-    expect("模擬電視有 curl", "curl" in adb("shell", "command -v curl || true"))
+    expect("模擬電視有 nc", "nc" in adb("shell", "command -v nc || true"))
     uid = re.search(r"uid:(\d+)", adb("shell", "pm", "list", "packages", "-U", t.PKG))[1]
     tokens = []
 
@@ -83,17 +82,31 @@ def run(t):
                    r"(0{16}FFFF0{4})?[0-9A-F]{4}020A:[0-9A-F]{4}", listening[0][0]) is not None, str(listening))
         return m[1], m[2]
 
-    def curl(host, token, path="/photo", file="empty", origin=None, host_header=None):
-        out = adb("shell", f"curl -s -m 60 -o /dev/null -w '%{{http_code}}' -X POST -H 'Host: {host_header or host}' "
-                           f"-H 'Origin: {origin or 'http://' + host}' -H 'X-Happy-Token: {token}' "
-                           f"-H 'Content-Type: application/octet-stream' "
-                           f"--data-binary @{REMOTE}/{file} http://{host}{path}; echo \" $?\"").split()
-        return int(out[0]), int(out[1])
+    def request(host, raw_head, file):
+        """從模擬電視內部直接送出一個 HTTP 請求；回傳（狀態碼, 內容, nc 結束碼）。"""
+        head = Path("request-head")
+        head.write_bytes(raw_head.encode())
+        adb("push", str(head), f"{REMOTE}/head")
+        head.unlink()
+        ip, port = host.split(":")
+        out = adb("shell", f"cd {REMOTE}; cat head {file} > request; nc -w 5 {ip} {port} < request > reply 2>&1; "
+                           f"echo \"exit $?\"; cat reply")
+        exit_line, _, reply = out.partition("\n")
+        m = re.match(r"HTTP/1\.1 (\d{3}) ", reply)
+        return int(m[1]) if m else 0, reply, int(exit_line.split()[1])
+
+    def send(host, token, path="/photo", file="empty", origin=None, host_header=None, length=None):
+        size = (folder / file).stat().st_size if length is None else length
+        code, reply, status = request(host, (
+            f"POST {path} HTTP/1.1\r\nHost: {host_header or host}\r\nOrigin: {origin or 'http://' + host}\r\n"
+            f"X-Happy-Token: {token}\r\nContent-Length: {size}\r\n\r\n"), file)
+        return code, reply, status
 
     def expect_closed(label, host, token):
         time.sleep(1)
-        code, exit_code = curl(host, token)
-        expect(f"{label}：連線埠已關閉", exit_code == 7 and not sockets(), f"{code} {exit_code} {sockets()}")
+        code, reply, status = send(host, token)
+        expect(f"{label}：連線埠已關閉", status != 0 and "refused" in reply.lower() and not sockets(),
+               f"{code} {status} {reply[:200]} {sockets()}")
 
     # 沒有照片
     global LANDSCAPE
@@ -105,25 +118,25 @@ def run(t):
     # 匯入：先試各種應該被拒絕的情況
     host, token = open_import()
     shot("21-import")
-    page = adb("shell", f"curl -s -m 10 http://{host}/")
-    expect("手機頁面可開啟，且不含代碼", "傳照片到幸福電視" in page and token not in page)
+    code, page, _ = request(host, f"GET / HTTP/1.1\r\nHost: {host}\r\n\r\n", "empty")
+    expect("手機頁面可開啟，且不含代碼", code == 200 and "傳照片到幸福電視" in page and token not in page, page[:200])
     for label, wanted, args in (
         ("錯誤代碼", 403, dict(token="x" * 22, file="blue.jpg")),
         ("其他網站來源", 403, dict(token=token, file="blue.jpg", origin="http://evil.example")),
         ("錯誤 Host", 403, dict(token=token, file="blue.jpg", host_header="evil.example")),
         ("假圖片", 415, dict(token=token, file="fake.jpg")),
         ("不完整的圖片", 415, dict(token=token, file="cut.jpg")),
-        ("超大檔案", 413, dict(token=token, file="big.jpg")),
+        ("超大檔案", 413, dict(token=token, length=21 * 1024 * 1024)),
         ("像素過大", 413, dict(token=token, file="bomb.png")),
     ):
-        code, _ = curl(host, **args)
+        code = send(host, **args)[0]
         expect(f"拒絕{label}", code == wanted, str(code))
     expect("被拒絕的都沒有計入", "已收到 0 張" in t.texts(t.screen()))
     for number, name in enumerate(("blue.jpg", "green.jpg", "purple.png"), 1):
-        code, _ = curl(host, token, file=name)
+        code = send(host, token, file=name)[0]
         expect(f"收到 {name}", code == 200, str(code))
         expect(f"電視顯示第 {number} 張", f"已收到 {number} 張" in t.texts(t.screen()))
-    expect("完成", curl(host, token, "/done")[0] == 200)
+    expect("完成", send(host, token, "/done")[0] == 200)
     expect("畫面顯示匯入完成", "匯入完成" in t.texts(t.screen()))
     focus("匯入完成頁", "返回照片", 2)
     shot("22-import-done")
@@ -226,7 +239,7 @@ def run(t):
     open_album()
     host, token = open_import()
     for _ in range(5):
-        curl(host, "wrong")
+        send(host, "wrong")
     expect_closed("錯誤 5 次後", host, token)
 
     # 照片損壞：需要模擬器的管理權限才能弄壞檔案
