@@ -12,7 +12,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       sha256: ${{ steps.apk.outputs.sha256 }}
       cert: ${{ steps.apk.outputs.cert }}
@@ -26,7 +26,8 @@ jobs:
       - name: 測試檢查工具（含反向測試）
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q python3-pil
+          sudo apt-get install -y -q python3-pil zbar-tools
+          python3 scripts/no_outbound.py
           /usr/bin/python3 scripts/test_verify_apk.py
           /usr/bin/python3 scripts/test_focus_frame.py
       - name: 單元測試

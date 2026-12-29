@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -64,42 +65,69 @@ import androidx.tv.material3.Text
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 
-private val Night = Color(0xFF0A111C)
-private val Panel = Color(0xFF252A32)
-private val PanelFocused = Color(0xFF42362B)
-private val Amber = Color(0xFFFFC66D)
-private val Cream = Color(0xFFF5F2ED)
-private val CreamFocused = Color(0xFFFFF5E6)
-private val Muted = Color(0xFFD6D9DF)
-private val CardShape = RoundedCornerShape(12.dp)
+internal val Night = Color(0xFF0A111C)
+internal val Panel = Color(0xFF252A32)
+internal val PanelFocused = Color(0xFF42362B)
+internal val Amber = Color(0xFFFFC66D)
+internal val Cream = Color(0xFFF5F2ED)
+internal val CreamFocused = Color(0xFFFFF5E6)
+internal val Muted = Color(0xFFD6D9DF)
+internal val CardShape = RoundedCornerShape(12.dp)
 
 @Composable
-fun HappyTvApp(onExit: () -> Unit) {
+fun HappyTvApp(store: PhotoStore, onExit: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Night)) {
         val density = designDensity(constraints.maxWidth, constraints.maxHeight)
         CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 1f)) {
             var open by rememberSaveable { mutableStateOf<String?>(null) }
             var lastCard by rememberSaveable { mutableStateOf(HomeCard.VIDEO.name) }
+            var lastPhoto by rememberSaveable { mutableStateOf<String?>(null) }
+            // 刻意不保存：App 被系統重開時，不會自己開始接收照片。
+            var importing by remember { mutableStateOf(false) }
             val card = HomeCard.fromName(open)
+            val photo = open?.removePrefix(PHOTO)?.takeIf { id -> store.album.photos.any { it.id == id } }
+            val inAlbum = open == ALBUM || (card == null && open != null)
+            val back: () -> Unit = {
+                when {
+                    importing -> importing = false
+                    photo != null -> open = ALBUM
+                    inAlbum -> open = HomeCard.SETTINGS.name
+                    else -> open = null
+                }
+            }
 
-            BackHandler(enabled = card != null) { open = null }
-            Landscape()
-            when (card) {
-                null -> HomeScreen(
+            BackHandler(enabled = open != null) { back() }
+            if (photo == null) Backdrop(store, playing = open == null)
+            when {
+                importing -> ImportScreen(store, back)
+                photo != null -> PhotoScreen(store, photo, back)
+                inAlbum -> PhotosScreen(
+                    store, lastPhoto,
+                    onImport = { lastPhoto = null; importing = true },
+                    onPhoto = { lastPhoto = it; open = PHOTO + it },
+                    onBack = back,
+                )
+                card == null -> HomeScreen(
                     lastCard = HomeCard.fromName(lastCard) ?: HomeCard.VIDEO,
                     onFocused = { lastCard = it.name },
                     onOpen = { lastCard = it.name; open = it.name },
                 )
-                HomeCard.SETTINGS -> SettingsScreen(onBack = { open = null }, onExit = onExit)
-                else -> DemoScreen(card, onBack = { open = null })
+                card == HomeCard.SETTINGS -> SettingsScreen(
+                    onBack = back, onPhotos = { lastPhoto = null; open = ALBUM }, onExit = onExit,
+                )
+                else -> DemoScreen(card, onBack = back)
             }
         }
     }
 }
 
+private const val ALBUM = "album"
+private const val PHOTO = "photo:"
+
 /** 原創風景：暮色山丘與橘子樹。只有靜態圖形，尺寸不變時不重新計算。 */
 @Composable
-private fun Landscape() {
+internal fun Landscape(visible: Boolean) {
+    if (!visible) return
     Spacer(
         Modifier.fillMaxSize().drawWithCache {
             val w = size.width
@@ -112,7 +140,7 @@ private fun Landscape() {
                 close()
             }
             val sky = Brush.verticalGradient(
-                0f to Color(0xFF101925), .34f to Color(0xFF5B4A48), .62f to Color(0xFFE09A4E),
+                0f to Color(0xFF2A2A2E), .30f to Color(0xFF8A5B3A), .62f to Color(0xFFF0B25C),
                 endY = h,
             )
             val sun = Offset(w * .60f, h * .47f)
@@ -137,12 +165,6 @@ private fun Landscape() {
                 .715f to .36f, .748f to .29f, .758f to .42f, .785f to .19f, .800f to .33f,
                 .826f to .43f, .842f to .20f, .855f to .34f, .884f to .27f, .905f to .39f,
             )
-            val left = Brush.horizontalGradient(
-                0f to Night.copy(alpha = .78f), .58f to Color.Transparent, endX = w,
-            )
-            val bottom = Brush.verticalGradient(
-                .45f to Color.Transparent, .95f to Night.copy(alpha = .90f), endY = h,
-            )
             onDrawBehind {
                 drawRect(sky)
                 drawRect(halo)
@@ -160,8 +182,6 @@ private fun Landscape() {
                 fruit.forEach { (x, y) ->
                     drawCircle(Color(0xFFF29A3A), h * .014f, Offset(w * x, h * y))
                 }
-                drawRect(left)
-                drawRect(bottom)
             }
         },
     )
@@ -169,7 +189,7 @@ private fun Landscape() {
 
 /** 960x540 的設計畫面，置中放在任何比例的螢幕上。 */
 @Composable
-private fun Stage(content: @Composable BoxScope.() -> Unit) {
+internal fun Stage(content: @Composable BoxScope.() -> Unit) {
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         Box(Modifier.requiredSize(960.dp, 540.dp), content = content)
     }
@@ -180,7 +200,7 @@ private fun Stage(content: @Composable BoxScope.() -> Unit) {
  * 會變成「已選取，但沒有亮框」。
  */
 @Composable
-private fun InitialFocus(target: FocusRequester) {
+internal fun InitialFocus(target: FocusRequester) {
     LaunchedEffect(target) {
         withFrameNanos { }
         target.requestFocus()
@@ -230,12 +250,12 @@ private fun HomeScreen(
                 }
             }
         }
-        Label("階段 A・介面示範", 11.sp, color = Muted, modifier = Modifier.offset(56.dp, 486.dp))
+        Label("階段 A2・測試版", 11.sp, color = Muted, modifier = Modifier.offset(56.dp, 486.dp))
     }
 }
 
 @Composable
-private fun Clock(modifier: Modifier = Modifier) {
+internal fun Clock(modifier: Modifier = Modifier) {
     val owner = LocalLifecycleOwner.current
     val now by produceState(LocalDateTime.now(), owner) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -271,8 +291,10 @@ private fun DemoScreen(card: HomeCard, onBack: () -> Unit) {
 }
 
 @Composable
-private fun SettingsScreen(onBack: () -> Unit, onExit: () -> Unit) {
+private fun SettingsScreen(onBack: () -> Unit, onPhotos: () -> Unit, onExit: () -> Unit) {
     val back = remember { FocusRequester() }
+    val context = LocalContext.current
+    val picker = remember { filePickerText(context) }
     var lastKey by remember { mutableStateOf("請按遙控器任一按鍵") }
     InitialFocus(back)
 
@@ -302,6 +324,7 @@ private fun SettingsScreen(onBack: () -> Unit, onExit: () -> Unit) {
             Info("裝置", "${Build.MODEL}，Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
             Info("畫面", displayText())
             Info("按鍵測試", lastKey)
+            Info("檔案選擇器", picker)
             Label(
                 "請確認畫面最外圍四邊都看得到黃線。主畫面鍵由系統處理，這裡不會顯示。",
                 17.sp,
@@ -310,6 +333,7 @@ private fun SettingsScreen(onBack: () -> Unit, onExit: () -> Unit) {
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 TextButton("返回首頁", onBack, Modifier.focusRequester(back))
+                TextButton("照片與輪播", onPhotos)
                 TextButton("離開幸福電視", onExit)
             }
         }
@@ -335,10 +359,15 @@ private fun Info(name: String, value: String) {
 }
 
 @Composable
-private fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun TextButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: TextUnit = 22.sp,
+) {
     TvButton(onClick, modifier) {
         Box(Modifier.padding(horizontal = 26.dp, vertical = 14.dp), Alignment.Center) {
-            Label(text, 22.sp, FontWeight.SemiBold, LocalContentColor.current)
+            Label(text, size, FontWeight.SemiBold, LocalContentColor.current)
         }
     }
 }
@@ -348,7 +377,7 @@ private fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = M
  * 避免「已選取但沒有亮框」；沒有焦點時一定不會顯示框。
  */
 @Composable
-private fun TvButton(
+internal fun TvButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
@@ -371,7 +400,7 @@ private fun TvButton(
 }
 
 @Composable
-private fun Label(
+internal fun Label(
     text: String,
     size: TextUnit,
     weight: FontWeight = FontWeight.Normal,

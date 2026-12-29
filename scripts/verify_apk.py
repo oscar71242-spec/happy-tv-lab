@@ -1,4 +1,4 @@
-"""檢查建置完成的 APK 是否符合階段 A 的安全範圍。
+"""檢查建置完成的 APK 是否符合階段 A2 的安全範圍。
 
 原則：看不懂、缺少或不明確，一律視為不通過。
 用法：verify_apk.py manifest.txt package
@@ -14,7 +14,8 @@ LAUNCHERS = {"android.intent.category.LAUNCHER", "android.intent.category.LEANBA
 COMPONENTS = {"activity", "activity-alias", "service", "receiver", "provider"}
 # 只接受認得的標籤；出現新標籤時要先由人確認。
 APP_CHILDREN = COMPONENTS | {"meta-data", "uses-library"}
-ROOT_CHILDREN = {"uses-sdk", "uses-feature", "uses-permission", "permission", "application"}
+ROOT_CHILDREN = {"uses-sdk", "uses-feature", "uses-permission", "permission", "queries", "application"}
+INTERNET = "android.permission.INTERNET"  # 唯一允許的使用者權限，只供匯入照片
 
 
 @dataclass
@@ -93,27 +94,36 @@ def check(text: str, package: str) -> list[str]:
 
     # AndroidX 自動加入、只供 App 自己使用的保護性宣告，不是使用者權限。
     internal = f"{package}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
-    for use in root.named("uses-permission"):
-        need(use.attrs.get("name") == internal, f"不允許的權限：{use.attrs.get('name')}")
+    used = [use.attrs.get("name") for use in root.named("uses-permission")]
+    for name in used:
+        need(name in {internal, INTERNET}, f"不允許的權限：{name}")
+    need(used.count(INTERNET) == 1, "INTERNET 必須剛好宣告一次")
     declared = root.named("permission")
     for item in declared:
         need(item.attrs.get("name") == internal, f"不明的權限宣告：{item.attrs.get('name')}")
         level = item.attrs.get("protectionLevel")
         need(level == "signature" or number(level) == 2, f"內部權限不是 signature：{level}")
-    need(len(declared) == len(root.named("uses-permission")) <= 1, "內部權限的宣告與使用不一致")
+    need(len(declared) == used.count(internal) <= 1, "內部權限的宣告與使用不一致")
+
+    # 只允許查詢「有沒有內建檔案選擇器」，不能列出其他 App。
+    queries = [(n.tag, n.attrs) for q in root.named("queries") for n in q.walk()]
+    need(queries == [("queries", {}), ("intent", {}),
+                     ("action", {"name": "android.intent.action.OPEN_DOCUMENT"}),
+                     ("data", {"mimeType": "image/*"})], f"查詢範圍不符：{queries}")
 
     apps = root.named("application")
     if len(apps) != 1:
         return errors + [f"application 數量不是 1：{len(apps)}"]
     app = apps[0]
     need(app.attrs.get("allowBackup") == "false", "allowBackup 必須明確為 false")
+    need(app.attrs.get("usesCleartextTraffic") == "false", "usesCleartextTraffic 必須明確為 false")
     need(app.attrs.get("debuggable", "false") == "false", "release 版可偵錯")
     need(app.attrs.get("testOnly", "false") == "false", "標記為 testOnly")
     for child in app.children:
         need(child.tag in APP_CHILDREN, f"未確認的標籤：{child.tag}")
 
     exported = []
-    for node in root.walk():
+    for node in app.walk():
         name = node.attrs.get("name", "")
         if node.tag in COMPONENTS:
             value = node.attrs.get("exported")
@@ -139,5 +149,5 @@ if __name__ == "__main__":
     with open(sys.argv[1], encoding="utf-8") as source:
         problems = check(source.read(), sys.argv[2])
     print("\n".join(f"不通過：{p}" for p in problems) or
-          "通過：package 正確、無使用者權限、不可偵錯、不可備份、只有啟動入口對外、非主畫面、不自動啟動")
+          "通過：package 正確、使用者權限只有 INTERNET、不可偵錯、不可備份、只有啟動入口對外、非主畫面、不自動啟動")
     sys.exit(bool(problems))

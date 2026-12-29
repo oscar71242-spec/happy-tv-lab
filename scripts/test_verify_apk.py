@@ -26,7 +26,16 @@ SAMPLE = "\n".join([
     "        " + a("protectionLevel", "0x00000002", False),
     "      E: uses-permission (line=11)",
     "        " + a("name", INTERNAL),
-    "      E: application (line=12)",
+    "      E: uses-permission (line=12)",
+    "        " + a("name", "android.permission.INTERNET"),
+    "      E: queries (line=13)",
+    "          E: intent (line=14)",
+    "              E: action (line=15)",
+    "                " + a("name", "android.intent.action.OPEN_DOCUMENT"),
+    "              E: data (line=16)",
+    "                " + a("mimeType", "image/*"),
+    "      E: application (line=17)",
+    "        " + a("usesCleartextTraffic", "false", False),
     "        " + a("allowBackup", "false", False),
     "          E: activity (line=20)",
     "            " + a("name", ACTIVITY),
@@ -77,7 +86,16 @@ def bad_cases(good):
     yield "內部權限等級看不懂", attr(good, "protectionLevel", "unknown")
     yield "缺內部權限等級", attr(good, "protectionLevel", None)
     yield "內部權限名稱不同", swap(good, INTERNAL, INTERNAL + "2")
-    yield "網路權限", at_root(good, "uses-permission", a("name", "android.permission.INTERNET"))
+    yield "重複的網路權限", at_root(good, "uses-permission", a("name", "android.permission.INTERNET"))
+    yield "缺網路權限", swap(good, "android.permission.INTERNET", INTERNAL)
+    for extra in ("ACCESS_NETWORK_STATE", "ACCESS_FINE_LOCATION", "READ_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES",
+                  "CAMERA", "RECORD_AUDIO", "BLUETOOTH_CONNECT", "RECEIVE_BOOT_COMPLETED"):
+        yield f"多了 {extra}", at_root(good, "uses-permission", a("name", f"android.permission.{extra}"))
+    yield "查詢所有圖片以外的檔案", swap(good, "image/*", "*/*")
+    yield "查詢其他動作", swap(good, "android.intent.action.OPEN_DOCUMENT", "android.intent.action.VIEW")
+    yield "多一組查詢", at_root(good, "queries")
+    yield "允許明碼對外連線", attr(good, "usesCleartextTraffic", "true")
+    yield "缺明碼連線設定", attr(good, "usesCleartextTraffic", None)
     yield "sdk-23 權限", at_root(good, "uses-permission-sdk-23", a("name", "android.permission.CAMERA"))
     yield "可偵錯", swap(good, "allowBackup(", "debuggable(0x0101000f)=true\n        A: " + A + "allowBackup(")
     yield "多一個對外元件", inside_app(good, "receiver", a("name", "x.Y"), a("exported", "true", False))

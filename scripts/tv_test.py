@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PIL import Image
 
+import photo_flow
 from focus_frame import has_any_edge, has_frame, side_coverage
 
 PKG = "io.github.oscar71242spec.happytv.lab"
@@ -162,11 +163,14 @@ shot("02-home-right")
 
 keys("DPAD_CENTER")
 expect("設定頁可開啟", "設定與測試" in texts(screen()))
-expect_focus("設定頁", "返回首頁", 2)
+expect_focus("設定頁", "返回首頁", 3)
+print([x for x in texts(screen()) if "有（" in x or x == "沒有"], "← 檔案選擇器（模擬器）")
 shot("03-settings")
 keys("DPAD_RIGHT")
 expect("按鍵測試有記錄", any("DPAD_RIGHT" in t for t in texts(screen())))
-expect_focus("設定頁向右", "離開幸福電視", 2)
+expect_focus("設定頁向右", "照片與輪播", 3)
+keys("DPAD_RIGHT")
+expect_focus("設定頁再向右", "離開幸福電視", 3)
 shot("04-settings-exit")
 keys("BACK")
 expect_focus("從設定返回", "設定", 6)
@@ -203,8 +207,11 @@ expect("強制關閉後回到系統桌面", now == home, now)
 start()
 expect_focus("完全關閉後重開", "影音", 6)
 
+photo_flow.run(sys.modules[__name__])
+
 go_to(5, 0)
 keys("DPAD_CENTER")
+keys("DPAD_RIGHT")
 keys("DPAD_RIGHT")
 keys("DPAD_CENTER")
 now = wait_foreground(home)

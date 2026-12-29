@@ -13,10 +13,10 @@ android {
 
     defaultConfig {
         applicationId = "io.github.oscar71242spec.happytv.lab"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-stage-a"
+        versionCode = 2
+        versionName = "0.2.0-stage-a2"
     }
 
     signingConfigs {
@@ -60,5 +60,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("androidx.core:core-ktx:1.17.0")
+    implementation("com.google.zxing:core:3.5.3") // 只用來產生 QR Code
     testImplementation("junit:junit:4.13.2")
 }

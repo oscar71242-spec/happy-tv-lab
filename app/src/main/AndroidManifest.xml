@@ -2,7 +2,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 不宣告任何使用者權限，包含網路。 -->
+    <!-- 唯一的使用者權限：只在「匯入照片」畫面接收同一 Wi-Fi 的手機照片。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 只用來查詢有沒有內建檔案選擇器，不會開啟。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="image/*" />
+        </intent>
+    </queries>
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
@@ -12,7 +20,8 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="false"
-        android:theme="@style/Theme.HappyTv">
+        android:theme="@style/Theme.HappyTv"
+        android:usesCleartextTraffic="false">
 
         <!-- 只有啟動入口；刻意不加 HOME，不成為主畫面。 -->
         <activity
