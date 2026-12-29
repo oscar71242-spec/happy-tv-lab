@@ -11,7 +11,7 @@ data class Album(
     val seconds: Int = 0,
     val fade: Boolean = true,
 ) {
-    fun add(id: String) = copy(photos = photos + Photo(id), main = main ?: id)
+    fun add(id: String, place: Place = Place.CENTER) = copy(photos = photos + Photo(id, place), main = main ?: id)
 
     fun remove(id: String): Album {
         val left = photos.filter { it.id != id }
@@ -73,6 +73,9 @@ fun intervalText(seconds: Int) = when (seconds) {
     30 -> "30 秒"
     else -> "${seconds / 60} 分鐘"
 }
+
+/** 直式照片置中會裁掉大半，臉容易落到卡片後面，所以預設靠右完整顯示。 */
+fun defaultPlace(width: Int, height: Int) = if (height > width) Place.RIGHT else Place.CENTER
 
 /** 照片縮到 1920x1080 以內，不放大。 */
 fun fitWithin(width: Int, height: Int, maxWidth: Int = 1920, maxHeight: Int = 1080): Pair<Int, Int> {

@@ -26,7 +26,9 @@ class PhotoStore private constructor(context: Context) {
     var album by mutableStateOf(files.load())
         private set
 
-    fun hasLeftovers(): Boolean = tempRoot.list().orEmpty().isNotEmpty()
+    /** 讀不到資料夾內容時，也當成沒有清乾淨。 */
+    @Synchronized
+    fun hasLeftovers(): Boolean = files.hasStray() || (tempRoot.exists() && tempRoot.list()?.isEmpty() != true)
 
     @Synchronized
     fun update(change: (Album) -> Album): Boolean {
@@ -78,7 +80,9 @@ class PhotoStore private constructor(context: Context) {
     /** 很快完成的最後一步；由 PhotoServer 在「尚未關閉」的保護下呼叫。 */
     @Synchronized
     fun commit(staged: File): SaveResult {
-        val (result, next) = files.commit(album, staged)
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(staged.path, size)
+        val (result, next) = files.commit(album, staged, defaultPlace(size.outWidth, size.outHeight))
         album = next
         return result
     }

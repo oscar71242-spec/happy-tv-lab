@@ -76,7 +76,7 @@ def run(t):
 
     preview(1, "4:3 ", ["置中", "偏左", "偏右"])
     preview(2, "16:9 ", ["置中"])
-    preview(3, "直式 ", ["置中", "偏左", "偏右"])
+    preview(3, "直式 ", ["偏右", "置中", "偏左"])  # 直式照片預設偏右
     preview(4, "最亮背景 ", ["置中", "偏左", "偏右"])
 
     # 二、補滿 20 張：導航、上限、刪除確認
@@ -235,9 +235,10 @@ def run(t):
         n = re.search(r"\brb=(\d+) .*\btb=(\d+)", line)
         if n and uid:
             usage[uid] = usage.get(uid, 0) + int(n[1]) + int(n[2])
-    print(f"系統流量統計：{len(usage)} 個使用者編號有紀錄；本 App {usage.get(k.uid, 0)} 位元組", flush=True)
+    print(f"系統流量統計：{len(usage)} 個使用者編號有紀錄；本 App "
+          + (f"{usage[k.uid]} 位元組" if k.uid in usage else "沒有任何紀錄（不等於完整證明）"), flush=True)
     expect("對照：統計抓得到其他程式的流量", any(v > 0 for v in usage.values()))
-    expect("本 App 沒有對外流量", usage.get(k.uid, 0) == 0, str(usage.get(k.uid)))
+    expect("系統統計中沒有本 App 的流量", usage.get(k.uid, 0) == 0, str(usage.get(k.uid)))
     log = adb("logcat", "-d")
     expect("測試建置的紀錄也沒有代碼", not any(x in log for x in k.tokens))
     adb("shell", "rm", "-rf", REMOTE)

@@ -15,7 +15,7 @@ android {
         applicationId = "io.github.oscar71242spec.happytv.lab"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
+        versionCode = System.getenv("HAPPYTV_VERSION_CODE")?.toInt() ?: 2 // 只有演練覆蓋更新時會另外指定
         versionName = "0.2.0-stage-a2"
     }
 

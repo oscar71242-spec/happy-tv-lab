@@ -1,6 +1,6 @@
 """在雲端模擬電視上，用遙控器按鍵操作 App 並截圖。只用於模擬器，不連接真實電視。
 
-讀不到狀態時一律視為不通過。用法：tv_test.py 要測試的.apk 測試建置.apk
+讀不到狀態時一律視為不通過。用法：tv_test.py 要測試的.apk 測試建置.apk 固定簽章第一版.apk 固定簽章下一版.apk
 """
 import io
 import re
@@ -224,6 +224,27 @@ expect("沒有當機紀錄", PKG not in crash, crash[-1500:])
 expect("安裝紀錄存在", f"package:{PKG}" in adb("shell", "pm", "list", "packages").split())
 adb("uninstall", PKG)
 expect("可完整移除", f"package:{PKG}" not in adb("shell", "pm", "list", "packages").split())
+
+# 演練固定簽章的更新：不同金鑰裝不上去；同一把金鑰的下一版可以直接覆蓋，照片還在。
+def version_code():
+    return re.search(r"versionCode=(\d+)", adb("shell", "dumpsys", "package", PKG))[1]
+
+
+adb("install", apk)
+blocked = subprocess.run(["adb", "install", "-r", sys.argv[3]], capture_output=True, text=True, timeout=120)
+expect("不同金鑰不能覆蓋安裝", "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in blocked.stdout + blocked.stderr, blocked.stdout + blocked.stderr)
+adb("uninstall", PKG)
+adb("install", sys.argv[3])
+start()
+tools = photo_flow.Tools(sys.modules[__name__])
+tools.open_album()
+tools.import_files("blue.jpg")
+expect("更新前是第 2 版", version_code() == "2", version_code())
+adb("install", "-r", sys.argv[4])
+expect("更新後是第 3 版", version_code() == "3", version_code())
+start()
+tools.wait_color("覆蓋更新到下一版後，照片還在", photo_flow.BLUE)
+adb("uninstall", PKG)
 
 # 以下改用套件名稱不同、不會公開的測試建置，檢查 App 私有資料與實際計時。
 PKG += ".debug"

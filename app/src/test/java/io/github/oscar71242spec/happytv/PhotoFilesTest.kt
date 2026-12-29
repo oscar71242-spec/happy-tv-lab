@@ -56,6 +56,22 @@ class PhotoFilesTest {
         assertEquals(album, files.load())
     }
 
+    /** 用連結把 photos 指向唯讀位置不可靠，所以改用「目標變成刪不掉的資料夾」模擬清除失敗。 */
+    @Test fun failedRollbackIsReportedAndRetried() {
+        val album = add(Album())
+        val photos = File(root, "photos")
+        File(root, "album.txt.tmp/block").mkdirs()
+        // 索引寫入失敗後、清除之前，新檔案被換成非空資料夾。
+        val stuck = object : File(File(root, "staged").path) {
+            override fun renameTo(dest: File): Boolean = File(dest, "x").mkdirs()
+        }.apply { writeBytes(ByteArray(80)) }
+        assertEquals(SaveResult.FAILED_LEFTOVER to album, files.commit(album, stuck))
+        assertTrue(files.hasStray())
+        photos.listFiles()!!.first { it.isDirectory }.let { File(it, "x").delete() }
+        assertFalse("可以清除後就不再回報", files.hasStray())
+        assertEquals(1, photoFiles().size)
+    }
+
     @Test fun missingStagedFileChangesNothing() {
         val album = add(Album())
         assertEquals(SaveResult.FAILED to album, files.commit(album, File(root, "none")))

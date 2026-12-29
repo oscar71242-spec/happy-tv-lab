@@ -181,7 +181,9 @@ fun PhotoScreen(store: PhotoStore, id: String, onBack: () -> Unit) {
                 }
                 TextButton("返回", onBack, size = 18.sp)
             }
-            Label(notice ?: "「位置」可切換置中、偏左、偏右；「首頁預覽」可確認有沒有遮到臉。", 15.sp, color = Muted)
+            Label(notice ?: if (photo.place == Place.CENTER && loaded.second?.let { it.height > it.width } == true) {
+                "直式照片置中會裁掉較多，臉可能被卡片擋住；建議改成偏左或偏右。"
+            } else "「位置」可切換置中、偏左、偏右；「首頁預覽」可確認有沒有遮到臉。", 15.sp, color = Muted)
         }
     }
 }

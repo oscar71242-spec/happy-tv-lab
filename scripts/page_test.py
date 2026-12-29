@@ -2,12 +2,15 @@
 
 用法：page_test.py classpath（內含 PhotoServer 與 PageHarness）；CHROMEDRIVER 可指定位置。
 """
+import base64
+import http.server
 import json
 import os
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -30,6 +33,33 @@ def lan_address():
         if line.startswith(("10.", "192.168.", "172.")):
             return line
     return "127.0.0.1"
+
+
+class Outside:
+    """可以連到的第三方網站替身，記錄收到幾次請求。"""
+
+    def __init__(self):
+        outer = self
+        self.hits = 0
+        pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith(("/x.png", "/y")):
+                    outer.hits += 1
+                body = pixel if self.path.startswith("/x.png") else b"<title>x</title>"
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png" if self.path.startswith("/x.png") else "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = server.server_port
+        threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 class Page:
@@ -106,8 +136,22 @@ def main(classpath):
     check("頁面內容不含代碼", page.token not in page.js("document.documentElement.outerHTML"))
     check("有未加密提醒", "沒有加密" in page.js("document.body.innerText"))
     check("有 JPEG 說明", "JPEG" in page.js("document.body.innerText"))
-    check("安全規則擋下第三方資源", page.js(
-        "new Promise(r=>{var i=new Image();i.onload=()=>r('載入');i.onerror=()=>r('擋下');i.src='http://127.0.0.1:1/x.png'})") == "擋下")
+    # 對照服務確實連得到：沒有安全規則的頁面能載入，手機頁面不能，而且對照服務完全沒收到請求。
+    outside = Outside()
+    load = ("new Promise(r=>{var i=new Image();i.onload=()=>r('載入');i.onerror=()=>r('擋下');"
+            f"i.src='http://127.0.0.1:{outside.port}/x.png?'+Math.random()}})")
+    fetch = f"fetch('http://127.0.0.1:{outside.port}/y').then(()=>'載入',()=>'擋下')"
+    results = [page.js(load), page.js(fetch)]
+    check("安全規則擋下第三方圖片與連線", results == ["擋下", "擋下"] and outside.hits == 0, f"{results} {outside.hits}")
+    call("POST", f"/session/{page.id}/window/new", {"type": "tab"})
+    tabs = call("GET", f"/session/{page.id}/window/handles")
+    call("POST", f"/session/{page.id}/window", {"handle": tabs[1]})
+    call("POST", f"/session/{page.id}/url", {"url": f"http://127.0.0.1:{outside.port}/"})
+    outside.hits = 0
+    results = [page.js(load), page.js(fetch)]
+    check("對照：沒有安全規則時載得到", results == ["載入", "載入"] and outside.hits == 2, f"{results} {outside.hits}")
+    call("DELETE", f"/session/{page.id}/window")
+    call("POST", f"/session/{page.id}/window", {"handle": tabs[0]})
     page.pick(good[0], fake, big)
     page.wait("部分失敗時逐張說明，並可重選或完成", lambda: "2 張沒有成功" in page.text("state")
               and not page.hidden("choose") and not page.hidden("done"))

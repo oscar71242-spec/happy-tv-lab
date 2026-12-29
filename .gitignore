@@ -10,3 +10,5 @@ __pycache__/
 test-photos/
 tv-screens/
 qr.png
+*.pfx
+rehearsal/

@@ -29,6 +29,7 @@ enum class SaveResult(val status: Int, val message: String) {
     ALBUM_FULL(409, "電視相簿已滿，請先刪除幾張"),
     NO_SPACE(507, "電視空間不足"),
     FAILED(500, "電視無法存檔，原有的照片沒有受影響"),
+    FAILED_LEFTOVER(500, "電視無法存檔，而且有一個檔案清不掉，請重新開啟電視上的 App 檢查相簿"),
 }
 
 data class ServerLimits(
@@ -155,13 +156,16 @@ class PhotoServer(
         val input = socket.getInputStream().buffered()
         val output = socket.getOutputStream()
         val request = readRequest(input)
-        val reply = if (request == null) Reply(400, "無法處理") else route(request, input, output)
-        output.write(render(reply))
-        output.flush()
-        if (reply.thenClose != null) {
-            runCatching { socket.shutdownOutput() }
-            return finish(reply.thenClose)
+        val reply = if (request == null) Reply(400, "無法處理") else route(request, input, output, clients[socket])
+        try {
+            output.write(render(reply))
+            output.flush()
+            if (reply.thenClose != null) runCatching { socket.shutdownOutput() }
+        } finally {
+            // 就算手機已經斷線、回覆送不出去，該關閉時仍然要關閉。
+            reply.thenClose?.let(::finish)
         }
+        if (reply.thenClose != null) return
         // 先送完回覆再少量讀掉剩餘內容，手機才看得到錯誤原因。
         runCatching {
             socket.shutdownOutput()
@@ -176,7 +180,7 @@ class PhotoServer(
         }
     }
 
-    private fun route(request: HttpRequest, input: InputStream, output: OutputStream): Reply {
+    private fun route(request: HttpRequest, input: InputStream, output: OutputStream, started: Long?): Reply {
         if (request.headers["host"] != host) return refuse()
         if (request.method == "GET") {
             return if (request.path == "/") Reply(200, uploadPage(nonce, limits), "text/html") else Reply(404, "沒有這個頁面")
@@ -186,7 +190,7 @@ class PhotoServer(
         val given = request.headers["x-happy-token"].orEmpty()
         if (!MessageDigest.isEqual(given.toByteArray(), token.toByteArray())) return refuse()
         return when (request.path) {
-            "/photo" -> receive(request, input, output)
+            "/photo" -> receive(request, input, output, started ?: return Reply(400, "無法處理"))
             "/done" -> Reply(200, "完成", thenClose = CloseReason.DONE)
             else -> Reply(404, "沒有這個頁面")
         }
@@ -198,7 +202,7 @@ class PhotoServer(
             thenClose = if (tooMany) CloseReason.TOO_MANY_ERRORS else null)
     }
 
-    private fun receive(request: HttpRequest, input: InputStream, output: OutputStream): Reply {
+    private fun receive(request: HttpRequest, input: InputStream, output: OutputStream, started: Long): Reply {
         if ("transfer-encoding" in request.headers) return Reply(411, "缺少檔案大小")
         val length = request.headers["content-length"]?.takeIf { it.matches(Regex("[0-9]{1,12}")) }?.toLong()
             ?: return Reply(411, "缺少檔案大小")
@@ -228,6 +232,8 @@ class PhotoServer(
             if (prepared != SaveResult.SAVED) return prepared.reply()
             return synchronized(lock) {
                 if (closed.get()) throw IOException("已關閉")
+                // 關閉連線不會中止解碼，所以存檔前要再確認一次有沒有超過時限。
+                if (System.nanoTime() - started > limits.requestMillis * 1_000_000) throw IOException("處理太久")
                 commit(staged).also { if (it == SaveResult.SAVED) onSaved(++saved) }
             }.reply()
         } finally {

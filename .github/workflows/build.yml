@@ -10,7 +10,26 @@ env:
   PKG: io.github.oscar71242spec.happytv.lab
 # 所有外部工具都固定到完整 commit，避免內容被悄悄更換。
 jobs:
+  windows-key:
+    # 在 Windows 內建的 PowerShell 演練產生金鑰。這裡的金鑰與密碼都是拋棄式，不會用來發布。
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - name: 演練產生金鑰
+        shell: powershell
+        run: |
+          ./scripts/make-key.ps1 -OutDir rehearsal -RehearsalPassword rehearsal-only-123
+          $left = @(Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq "CN=Happy TV")
+          if ($left.Count) { throw "憑證清單還有金鑰" }
+          try { ./scripts/make-key.ps1 -OutDir rehearsal -RehearsalPassword x; $again = $true } catch { $again = $false }
+          if ($again) { throw "重複執行時蓋掉了既有金鑰" }
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: rehearsal-key, path: rehearsal, retention-days: 1, if-no-files-found: error }
   build:
+    needs: windows-key
     runs-on: ubuntu-latest
     timeout-minutes: 80
     outputs:
@@ -28,6 +47,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q python3-pil zbar-tools
           python3 scripts/no_outbound.py
+          python3 scripts/check_release_guard.py
           /usr/bin/python3 scripts/test_verify_apk.py
           /usr/bin/python3 scripts/test_focus_frame.py
       - name: 單元測試與測試建置
@@ -52,6 +72,10 @@ jobs:
           keytool -genkeypair -keystore "$HAPPYTV_KEYSTORE" -storepass "$HAPPYTV_STORE_PASSWORD" \
             -alias happytv-test -keyalg RSA -keysize 3072 -validity 365 -dname "CN=Happy TV Test"
           gradle --no-daemon --no-configuration-cache assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/tested.apk"
+          # 只供演練覆蓋更新：同一份程式，版本號加一。
+          HAPPYTV_VERSION_CODE=3 gradle --no-daemon --no-configuration-cache assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/next.apk"
           rm -f "$HAPPYTV_KEYSTORE"
       - name: 檢查 APK
         id: apk
@@ -59,7 +83,7 @@ jobs:
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/tv.apk
+          cp "$RUNNER_TEMP/tested.apk" dist/tv.apk
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml dist/tv.apk > dist/manifest.txt
           grep -E "protectionLevel|exported|allowBackup" dist/manifest.txt
           MANIFEST_DUMP=dist/manifest.txt python3 scripts/test_verify_apk.py
@@ -82,6 +106,22 @@ jobs:
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
           echo "cert=$CERT" >> "$GITHUB_OUTPUT"
           { echo '```'; cat dist/report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: rehearsal-key, path: rehearsal }
+      - name: 演練固定簽章（拋棄式金鑰）
+        shell: bash
+        env:
+          KEY_PASSWORD: rehearsal-only-123
+        run: |
+          base64 -d rehearsal/happytv-base64.txt > "$RUNNER_TEMP/rehearsal.pfx"
+          cmp "$RUNNER_TEMP/rehearsal.pfx" rehearsal/happytv.pfx
+          PRINT=$(cat rehearsal/fingerprint.txt)
+          python3 scripts/resign.py sign dist/tv.apk "$RUNNER_TEMP/update-1.apk" "$RUNNER_TEMP/rehearsal.pfx" "$PRINT"
+          python3 scripts/resign.py sign "$RUNNER_TEMP/next.apk" "$RUNNER_TEMP/update-2.apk" "$RUNNER_TEMP/rehearsal.pfx" "$PRINT"
+          # 反向測試：指紋不符、內容不同都要拒絕。
+          ! python3 scripts/resign.py sign dist/tv.apk "$RUNNER_TEMP/bad.apk" "$RUNNER_TEMP/rehearsal.pfx" "$(printf '0%.0s' {1..64})"
+          [[ ! -e $RUNNER_TEMP/bad.apk ]]
+          ! python3 scripts/resign.py compare dist/tv.apk "$RUNNER_TEMP/update-2.apk"
       - name: 允許模擬器使用硬體加速
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -95,7 +135,7 @@ jobs:
           arch: x86
           profile: tv_1080p
           disable-animations: true
-          script: /usr/bin/python3 scripts/tv_test.py dist/tv.apk app/build/outputs/apk/debug/app-debug.apk
+          script: /usr/bin/python3 scripts/tv_test.py dist/tv.apk app/build/outputs/apk/debug/app-debug.apk ${{ runner.temp }}/update-1.apk ${{ runner.temp }}/update-2.apk
       - name: 保存模擬畫面（不含 APK）
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -114,9 +154,75 @@ jobs:
           path: dist
           retention-days: 1
           if-no-files-found: error
-  publish:
+  guard:
+    # 沒有核准保護、沒有登記固定指紋，或標籤不是最新送審版本，都不會進到簽章。
     if: github.ref_type == 'tag'
-    needs: build  # 所有檢查與模擬電視測試通過後才會執行
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      cert: ${{ steps.pin.outputs.cert }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - name: 確認發布保護與來源
+        id: pin
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          API="repos/$GITHUB_REPOSITORY"
+          gh api "$API/environments/release" > env.json
+          gh api "$API/environments/release/deployment-branch-policies" > policies.json
+          python3 scripts/check_release_guard.py env.json policies.json
+          [[ $GITHUB_REF_NAME =~ ^t([2-9]|[1-9][0-9]+)$ ]] || { echo "標籤必須是 t2 以後"; exit 1; }
+          HEAD_SHA=$(gh api "$API/branches/claude%2Fstage-a2" -q .commit.sha)
+          [[ $HEAD_SHA == "$GITHUB_SHA" ]] || { echo "標籤不是最新送審版本"; exit 1; }
+          CERT=$(tr -d '[:space:]' < release-cert.txt)
+          [[ $CERT =~ ^[0-9a-f]{64}$ ]] || { echo "沒有登記固定簽章指紋"; exit 1; }
+          echo "cert=$CERT" >> "$GITHUB_OUTPUT"
+  sign:
+    # 唯一能讀到金鑰的工作。負責人核准後才會開始；不能寫入專案，也不能公開檔案。
+    needs: [build, guard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.sign.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: release-files, path: tested }
+      - name: 只改簽章，內容必須與測試過的完全相同
+        id: sign
+        shell: bash
+        env:
+          TESTED: ${{ needs.build.outputs.sha256 }}
+          CERT: ${{ needs.guard.outputs.cert }}
+          KEY_BASE64: ${{ secrets.HAPPYTV_KEY_BASE64 }}
+          KEY_PASSWORD: ${{ secrets.HAPPYTV_KEY_PASSWORD }}
+        run: |
+          echo "$TESTED  tested/tv.apk" | sha256sum --check --strict
+          trap 'rm -f "$RUNNER_TEMP/key.pfx"' EXIT
+          (umask 077; printf %s "$KEY_BASE64" | base64 -d > "$RUNNER_TEMP/key.pfx")
+          mkdir signed
+          python3 scripts/resign.py sign tested/tv.apk signed/tv.apk "$RUNNER_TEMP/key.pfx" "$CERT"
+          SHA=$(sha256sum signed/tv.apk | cut -d' ' -f1)
+          sed -e "s/^apk-sha256: .*/apk-sha256: $SHA\ntested-apk-sha256: $TESTED/" \
+              -e "s/^cert-sha256: .*/cert-sha256: $CERT/" \
+              -e "s/^size: .*/size: $(stat -c %s signed/tv.apk)/" tested/report.txt > signed/report.txt
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: signed-files, path: signed, retention-days: 1, if-no-files-found: error }
+  publish:
+    # 可以公開檔案，但讀不到金鑰。
+    needs: [guard, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -124,23 +230,24 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
-      SHA256: ${{ needs.build.outputs.sha256 }}
+      SHA256: ${{ needs.sign.outputs.sha256 }}
+      CERT: ${{ needs.guard.outputs.cert }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with: { name: release-files, path: dist }
+        with: { name: signed-files, path: dist }
       - name: 核對後公開測試版
         shell: bash
         run: |
-          # 標籤必須指向送審分支目前的 commit，不能是 main 或舊版。
-          HEAD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/branches/claude%2Fstage-a" -q .commit.sha)
-          [[ $HEAD_SHA == "$GITHUB_SHA" ]] || { echo "標籤不是最新送審版本"; exit 1; }
           echo "$SHA256  dist/tv.apk" | sha256sum --check --strict
           grep -qx "commit: $GITHUB_SHA" dist/report.txt
           grep -qx "apk-sha256: $SHA256" dist/report.txt
+          grep -qx "cert-sha256: $CERT" dist/report.txt
           {
-            echo "幸福電視階段 A 測試版。獨立、離線、不要求使用者權限；不會成為主畫面，也不會自動啟動。"
+            echo "幸福電視階段 A2 測試版。不會成為主畫面，也不會自動啟動。"
             echo
-            echo "已通過雲端模擬電視（Android 12）測試，尚未在實體電視盒驗證。安裝新版前請先移除舊版。"
+            echo "唯一的使用者權限是 INTERNET，只在「匯入照片」畫面接收同一 Wi-Fi 的手機照片；傳輸沒有加密，請只在自己家裡的 Wi-Fi 使用。"
+            echo
+            echo "已通過雲端模擬電視（Android 12）測試，尚未在實體電視盒驗證。t1 使用不同金鑰，安裝前要先移除 t1；之後的版本可以直接覆蓋更新。"
             echo
             echo '```'; cat dist/report.txt; echo '```'
           } > notes.md
@@ -148,23 +255,28 @@ jobs:
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --notes-file notes.md
           gh release upload "$TAG" dist/tv.apk dist/report.txt -R "$GITHUB_REPOSITORY"
   verify:
-    needs: [build, publish]
+    needs: [build, guard, sign, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: release-files, path: tested }
       - name: 從公開網址重新下載並核對
         shell: bash
         env:
           BASE: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ github.ref_name }}
-          SHA256: ${{ needs.build.outputs.sha256 }}
-          CERT: ${{ needs.build.outputs.cert }}
+          TESTED: ${{ needs.build.outputs.sha256 }}
+          SHA256: ${{ needs.sign.outputs.sha256 }}
+          CERT: ${{ needs.guard.outputs.cert }}
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
           curl -fsSL --retry 5 --retry-all-errors -o tv.apk "$BASE/tv.apk"
           curl -fsSL --retry 5 --retry-all-errors -o report.txt "$BASE/report.txt"
           echo "$SHA256  tv.apk" | sha256sum --check --strict
+          echo "$TESTED  tested/tv.apk" | sha256sum --check --strict
+          python3 scripts/resign.py compare tested/tv.apk tv.apk
           "$BT/apksigner" verify --print-certs tv.apk | grep -q "certificate SHA-256 digest: $CERT$"
           grep -qx "commit: $GITHUB_SHA" report.txt
           grep -qx "apk-sha256: $SHA256" report.txt

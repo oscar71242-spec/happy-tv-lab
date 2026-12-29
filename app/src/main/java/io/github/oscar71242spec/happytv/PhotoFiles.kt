@@ -20,6 +20,14 @@ class PhotoFiles(private val root: File, private val limits: AlbumLimits = Album
     private val dir = File(root, "photos").apply { mkdirs() }
     private val index = File(root, "album.txt")
 
+    /** 存檔失敗又刪不掉的檔案；每次操作都會再試著清除。 */
+    private val stray = mutableSetOf<String>()
+
+    fun hasStray(): Boolean {
+        stray.removeAll { file(it).delete() || !file(it).exists() }
+        return stray.isNotEmpty()
+    }
+
     fun file(id: String) = File(dir, "$id.jpg")
 
     fun load(): Album {
@@ -38,7 +46,7 @@ class PhotoFiles(private val root: File, private val limits: AlbumLimits = Album
         }
     }
 
-    fun commit(album: Album, staged: File): Pair<SaveResult, Album> {
+    fun commit(album: Album, staged: File, place: Place = Place.CENTER): Pair<SaveResult, Album> {
         val size = staged.length()
         val used = album.photos.sumOf { file(it.id).length() }
         val refusal = when {
@@ -53,12 +61,12 @@ class PhotoFiles(private val root: File, private val limits: AlbumLimits = Album
         val target = file(id)
         return try {
             check(staged.renameTo(target) && target.length() == size) { "無法存檔" }
-            val next = album.add(id)
+            val next = album.add(id, place)
             save(next)
             SaveResult.SAVED to next
         } catch (_: Exception) {
-            target.delete()
-            SaveResult.FAILED to album
+            stray += id
+            (if (hasStray()) SaveResult.FAILED_LEFTOVER else SaveResult.FAILED) to album
         }
     }
 

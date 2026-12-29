@@ -59,6 +59,13 @@ class AlbumTest {
         assertTrue(Album().fromMain().isEmpty())
     }
 
+    @Test fun portraitPhotosStartOnTheRight() {
+        assertEquals(Place.RIGHT, defaultPlace(810, 1080))
+        assertEquals(Place.CENTER, defaultPlace(1440, 1080))
+        assertEquals(Place.CENTER, defaultPlace(1080, 1080))
+        assertEquals(Photo(a, Place.RIGHT), Album().add(a, Place.RIGHT).photos.single())
+    }
+
     @Test fun intervalsCycle() {
         val seen = generateSequence(album) { it.nextInterval() }.take(5).map { intervalText(it.seconds) }.toList()
         assertEquals(listOf("關", "30 秒", "1 分鐘", "5 分鐘", "關"), seen)

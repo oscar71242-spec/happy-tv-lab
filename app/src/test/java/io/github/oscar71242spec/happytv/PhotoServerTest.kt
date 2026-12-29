@@ -222,6 +222,37 @@ class PhotoServerTest {
         assertEquals(1, t.total.get())
     }
 
+    /** 手機送出完成後立刻強制斷線，回覆送不出去，仍然要關閉。 */
+    @Test fun doneClosesEvenWhenTheReplyCannotBeSent() {
+        repeat(20) {
+            reason.set(null)
+            val s = open()
+            Socket(local, s.port).use {
+                it.setSoLinger(true, 0)
+                it.getOutputStream().write(
+                    "POST /done HTTP/1.1\r\nHost: ${s.host}\r\nOrigin: http://${s.host}\r\nX-Happy-Token: ${s.token}\r\nContent-Length: 0\r\n\r\n".toByteArray(),
+                )
+                Thread.sleep(it.localPort % 3L)
+            }
+            // 重設連線可能在伺服器讀到之前就到達；那種情況代表沒有收到「完成」，不算數。
+            repeat(20) { if (!s.isClosed) Thread.sleep(20) }
+            if (s.isClosed) assertReason(CloseReason.DONE) else s.close()
+        }
+    }
+
+    @Test fun requestThatTookTooLongIsNotSaved() {
+        val t = Slow(small.copy(requestMillis = 300))
+        assertTrue(t.preparing.await(5, TimeUnit.SECONDS))
+        Thread.sleep(800)
+        t.letPrepare.countDown()
+        t.letCommit.countDown()
+        t.upload.join(5000)
+        Thread.sleep(200)
+        assertEquals(0, t.commits.get())
+        assertFalse(t.s.isClosed)
+        waitNoTemp()
+    }
+
     @Test fun reopeningImmediatelyIsNotAffectedByTheOldSession() {
         val old = Slow()
         assertTrue(old.preparing.await(5, TimeUnit.SECONDS))
