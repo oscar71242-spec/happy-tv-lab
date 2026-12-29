@@ -16,7 +16,7 @@ class MainActivity : ComponentActivity() {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
-        val store = PhotoStore(applicationContext)
+        val store = PhotoStore.get(this)
         setContent { HappyTvApp(store, onExit = { finishAndRemoveTask() }) }
     }
 }

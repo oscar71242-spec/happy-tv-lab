@@ -3,6 +3,7 @@ package io.github.oscar71242spec.happytv
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +67,11 @@ fun PhotosScreen(
     val first = remember { FocusRequester() }
     val selected = remember { FocusRequester() }
     val target = remember { startAt?.takeIf { id -> album.photos.any { it.id == id } } }
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        delay(3000) // 剛離開匯入畫面時，最後一張可能還在收尾
+        if (withContext(Dispatchers.IO) { store.hasLeftovers() }) notice = "有暫存檔沒有清乾淨，請重新開啟 App 再試。"
+    }
     val list = rememberLazyListState(
         initialFirstVisibleItemIndex = album.photos.indexOfFirst { it.id == target }.coerceAtLeast(0),
     )
@@ -81,17 +87,18 @@ fun PhotosScreen(
                 Label("照片與輪播", 40.sp, FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     TextButton("匯入照片", onImport, Modifier.focusRequester(first), 18.sp)
-                    TextButton("輪播：${intervalText(album.seconds)}", { store.tryUpdate { it.nextInterval() } }, size = 18.sp)
-                    TextButton("淡入淡出：${if (album.fade) "開" else "關"}", { store.tryUpdate { it.copy(fade = !it.fade) } }, size = 18.sp)
+                    TextButton("輪播：${intervalText(album.seconds)}", { store.update { it.nextInterval() } }, size = 18.sp)
+                    TextButton("淡入淡出：${if (album.fade) "開" else "關"}", { store.update { it.copy(fade = !it.fade) } }, size = 18.sp)
                     if (album.photos.isNotEmpty()) {
                         ConfirmButton("全部刪除", "再按一次全部刪除", 18.sp) {
                             first.requestFocus()
-                            store.tryUpdate { it.copy(photos = emptyList(), main = null) }
+                            notice = if (store.remove(store.album.photos.map { it.id })) null
+                            else "有照片沒有刪除成功，請再試一次。"
                         }
                     }
                 }
                 Label(
-                    if (album.photos.isEmpty()) "還沒有照片。照片只會存在這台電視裡。"
+                    notice ?: if (album.photos.isEmpty()) "還沒有照片。照片只會存在這台電視裡。"
                     else "共 ${album.photos.size} 張，最多 ${Album.MAX} 張。選一張可以設為預設、調整位置或刪除。",
                     17.sp, color = Muted,
                 )
@@ -142,11 +149,20 @@ fun PhotoScreen(store: PhotoStore, id: String, onBack: () -> Unit) {
     val loaded by produceState<Pair<Boolean, Bitmap?>>(false to null, id) {
         value = true to withContext(Dispatchers.IO) { store.read(id) }
     }
-    InitialFocus(first)
+    val previewButton = remember { FocusRequester() }
+    var preview by remember { mutableStateOf<Boolean?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
 
     Box(Modifier.fillMaxSize().background(Night))
     loaded.second?.let { PhotoLayer(it, photo.place) }
     Shade()
+    if (preview == true) {
+        // 和真正的首頁使用同一個畫面；按 OK 或返回就結束預覽。
+        BackHandler { preview = false }
+        HomeScreen(HomeCard.PETS, onFocused = {}, onOpen = { preview = false })
+        return
+    }
+    InitialFocus(if (preview == null) first else previewButton)
     Stage {
         Clock(Modifier.offset(56.dp, 76.dp))
         if (loaded.first && loaded.second == null) {
@@ -154,17 +170,18 @@ fun PhotoScreen(store: PhotoStore, id: String, onBack: () -> Unit) {
         }
         Column(Modifier.offset(56.dp, 392.dp), Arrangement.spacedBy(16.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                TextButton("位置：${photo.place.title}", { store.tryUpdate { it.move(id) } }, Modifier.focusRequester(first), 18.sp)
+                TextButton("位置：${photo.place.title}", { store.update { it.move(id) } }, Modifier.focusRequester(first), 18.sp)
                 TextButton(
                     if (store.album.main == id) "已是預設照片" else "設為預設照片",
-                    { store.tryUpdate { it.copy(main = id) } }, size = 18.sp,
+                    { store.update { it.copy(main = id) } }, size = 18.sp,
                 )
+                TextButton("首頁預覽", { preview = true }, Modifier.focusRequester(previewButton), 18.sp)
                 ConfirmButton("刪除", "再按一次刪除", 18.sp) {
-                    if (store.tryUpdate { it.remove(id) }) onBack()
+                    if (store.remove(listOf(id))) onBack() else notice = "沒有刪除成功，照片還在，請再試一次。"
                 }
                 TextButton("返回", onBack, size = 18.sp)
             }
-            Label("按「位置」可以切換置中、偏左、偏右。", 15.sp, color = Muted)
+            Label(notice ?: "「位置」可切換置中、偏左、偏右；「首頁預覽」可確認有沒有遮到臉。", 15.sp, color = Muted)
         }
     }
 }
@@ -208,10 +225,11 @@ private fun ImportSession(store: PhotoStore, onAgain: () -> Unit, onBack: () -> 
         val network = findLanAddress()
         val server = network?.let { (address, prefix) ->
             PhotoServer(
-                address, prefix, store.tempDir, store::import,
+                address, prefix, store.tempRoot, store::prepare, store::commit,
                 onSaved = { count = it },
                 onClosed = { reason, total -> state = ended(reason, total) },
                 limits = limits,
+                networkOk = { stillOnLan(address) },
             )
         }
         if (server == null) {
@@ -252,7 +270,7 @@ private fun ImportSession(store: PhotoStore, onAgain: () -> Unit, onBack: () -> 
                         Label("3. 選擇照片，等手機顯示完成", 20.sp)
                         Label("已收到 $count 張", 24.sp, FontWeight.SemiBold, Amber)
                         Remaining(limits.sessionMillis)
-                        Label("只在自己家裡的 Wi-Fi 使用，不要用公共或訪客網路。離開這個畫面就會停止接收。", 16.sp, color = Muted)
+                        Label("傳輸沒有加密，同一個 Wi-Fi 的人理論上可能攔截到照片。請只在自己家裡的 Wi-Fi 使用，不要用公共或訪客網路。離開這個畫面就會停止接收。", 16.sp, color = Muted)
                     }
                     is ImportState.Ended -> Label(now.detail, 20.sp, color = Muted)
                 }
@@ -272,6 +290,7 @@ private fun ended(reason: CloseReason, total: Int): ImportState.Ended {
         CloseReason.DONE -> ImportState.Ended("匯入完成", "$received 已停止接收。")
         CloseReason.TIMEOUT -> ImportState.Ended("時間到，已停止接收", received)
         CloseReason.TOO_MANY_ERRORS -> ImportState.Ended("已停止接收", "收到太多次無效的連線。$received")
+        CloseReason.NETWORK -> ImportState.Ended("網路已改變，已停止接收", received)
         CloseReason.LEFT, CloseReason.FAILED -> ImportState.Ended("已停止接收", received)
     }
 }
@@ -305,8 +324,6 @@ private fun QrCode(link: String) {
         }
     }
 }
-
-private fun PhotoStore.tryUpdate(change: (Album) -> Album): Boolean = runCatching { update(change) }.isSuccess
 
 /** 只檢查有沒有內建檔案選擇器，不會開啟它。電視系統常以空殼程式代替，視為沒有。 */
 fun filePickerText(context: Context): String {

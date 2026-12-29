@@ -20,26 +20,36 @@ class AlbumTest {
 
     @Test fun saveAndLoadKeepsEverything() {
         val saved = album.move(b).copy(main = c, seconds = 60, fade = false)
-        assertEquals(saved, Album.decode(saved.encode(), setOf(a, b, c)))
+        assertEquals(saved, Album.decode(saved.encode(), listOf(c, b, a)))
     }
 
     @Test fun missingFilesAreDropped() {
-        val loaded = Album.decode(album.encode(), setOf(b))
+        val loaded = Album.decode(album.encode(), listOf(b))
         assertEquals(listOf(Photo(b)), loaded.photos)
         assertEquals(b, loaded.main)
     }
 
     @Test fun damagedIndexIsRebuiltFromFiles() {
         for (text in listOf(null, "", "garbage", "happytv-album 9\nseconds 7")) {
-            val loaded = Album.decode(text, setOf(a, b, "../../evil", "x"))
+            val loaded = Album.decode(text, listOf(a, b, "../../evil", "x"))
             assertEquals(listOf(a, b), loaded.photos.map { it.id })
             assertEquals(0, loaded.seconds)
         }
     }
 
+    @Test fun truncatedIndexNeverLosesPhotos() {
+        val text = album.move(b).encode()
+        for (n in 0..text.length) {
+            val loaded = Album.decode(text.take(n), listOf(a, b, c))
+            assertEquals("截斷在 $n", setOf(a, b, c), loaded.photos.map { it.id }.toSet())
+            assertEquals(3, loaded.photos.size)
+            assertTrue(loaded.main in setOf(a, b, c))
+        }
+    }
+
     @Test fun unexpectedNamesNeverEnterTheAlbum() {
         val text = "happytv-album 1\nmain ../x\nphoto ../../evil CENTER\nphoto $a NOWHERE\nphoto $a LEFT\n"
-        assertEquals(listOf(Photo(a)), Album.decode(text, setOf(a, "../../evil")).photos)
+        assertEquals(listOf(Photo(a)), Album.decode(text, listOf(a, "../../evil")).photos)
     }
 
     @Test fun slideshowVisitsEveryPhotoAndSkipsCurrent() {

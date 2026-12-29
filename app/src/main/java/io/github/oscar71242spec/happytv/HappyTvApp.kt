@@ -208,7 +208,7 @@ internal fun InitialFocus(target: FocusRequester) {
 }
 
 @Composable
-private fun HomeScreen(
+internal fun HomeScreen(
     lastCard: HomeCard,
     onFocused: (HomeCard) -> Unit,
     onOpen: (HomeCard) -> Unit,

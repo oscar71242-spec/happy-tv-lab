@@ -1,6 +1,7 @@
 package io.github.oscar71242spec.happytv
 
 import android.graphics.Bitmap
+import android.util.Log
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -63,6 +64,8 @@ fun Backdrop(store: PhotoStore, playing: Boolean) {
             while (true) {
                 delay(album.seconds * 1000L)
                 val slide = store.firstReadable(album.after(current?.photo?.id)) ?: continue
+                // 只有測試建置會記錄，用來確認離開首頁後真的停止。
+                if (BuildConfig.DEBUG) Log.d("HappyTvSlide", "next")
                 if (album.fade) {
                     next = slide
                     alpha.animateTo(1f, tween(800))

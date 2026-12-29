@@ -1,6 +1,6 @@
 """在雲端模擬電視上，用遙控器按鍵操作 App 並截圖。只用於模擬器，不連接真實電視。
 
-讀不到狀態時一律視為不通過。用法：tv_test.py 要測試的.apk
+讀不到狀態時一律視為不通過。用法：tv_test.py 要測試的.apk 測試建置.apk
 """
 import io
 import re
@@ -13,6 +13,7 @@ from pathlib import Path
 from PIL import Image
 
 import photo_flow
+import private_flow
 from focus_frame import has_any_edge, has_frame, side_coverage
 
 PKG = "io.github.oscar71242spec.happytv.lab"
@@ -37,8 +38,10 @@ def capture():
     return Image.open(io.BytesIO(adb("exec-out", "screencap", "-p", binary=True))).convert("RGB")
 
 
-def shot(name):
+def shot(name, hide=None):
     image = capture()
+    if hide:
+        image.paste((90, 90, 90), hide)
     image.save(OUT / f"{name}.jpg", quality=88)
     shots.append(image.resize((960, 540)))
 
@@ -221,6 +224,17 @@ expect("沒有當機紀錄", PKG not in crash, crash[-1500:])
 expect("安裝紀錄存在", f"package:{PKG}" in adb("shell", "pm", "list", "packages").split())
 adb("uninstall", PKG)
 expect("可完整移除", f"package:{PKG}" not in adb("shell", "pm", "list", "packages").split())
+
+# 以下改用套件名稱不同、不會公開的測試建置，檢查 App 私有資料與實際計時。
+PKG += ".debug"
+ACTIVITY = f"{PKG}/io.github.oscar71242spec.happytv.MainActivity"
+adb("logcat", "-c")
+adb("install", sys.argv[2])
+start()
+private_flow.run(sys.modules[__name__])
+crash = adb("logcat", "-d", "-b", "crash")
+expect("測試建置沒有當機紀錄", PKG not in crash, crash[-1500:])
+adb("uninstall", PKG)
 
 sheet = Image.new("RGB", (1920, 540 * ((len(shots) + 1) // 2)))
 for i, image in enumerate(shots):

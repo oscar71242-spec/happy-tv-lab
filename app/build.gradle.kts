@@ -31,6 +31,10 @@ android {
     }
 
     buildTypes {
+        // 只給雲端模擬器測試內部狀態用；套件名稱不同，不會公開。
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             isDebuggable = false
             isMinifyEnabled = true

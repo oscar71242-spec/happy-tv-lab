@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-enum class CloseReason { DONE, TIMEOUT, TOO_MANY_ERRORS, LEFT, FAILED }
+enum class CloseReason { DONE, TIMEOUT, TOO_MANY_ERRORS, NETWORK, LEFT, FAILED }
 
 enum class SaveResult(val status: Int, val message: String) {
     SAVED(200, "已存到電視"),
@@ -28,6 +28,7 @@ enum class SaveResult(val status: Int, val message: String) {
     UNSUPPORTED(415, "電視讀不到這張照片，請改用 JPEG 格式再試"),
     ALBUM_FULL(409, "電視相簿已滿，請先刪除幾張"),
     NO_SPACE(507, "電視空間不足"),
+    FAILED(500, "電視無法存檔，原有的照片沒有受影響"),
 }
 
 data class ServerLimits(
@@ -47,23 +48,30 @@ data class ServerLimits(
  * 只綁定一個區域 IPv4 位址，只接受同一網段；代碼一次有效且不寫入紀錄。
  * 代碼放在網址的 # 之後，瀏覽器不會把它放進請求網址，而是由頁面放在標頭送出。
  * 本類別只接收連線，不會主動連線到任何地方。
+ *
+ * 關閉與存檔的界線：prepare 可能很慢，只處理暫存檔；commit 很快，與關閉互斥。
+ * 因此一旦關閉，就不會再有新照片進入相簿，回報的張數也不會再改變。
  */
 class PhotoServer(
     private val address: Inet4Address,
     private val prefixLength: Int,
-    private val tempDir: File,
-    private val save: (File) -> SaveResult,
+    tempRoot: File,
+    private val prepare: (File, File) -> SaveResult,
+    private val commit: (File) -> SaveResult,
     private val onSaved: (Int) -> Unit,
     private val onClosed: (CloseReason, Int) -> Unit,
     private val limits: ServerLimits = ServerLimits(),
+    private val networkOk: () -> Boolean = { true },
 ) : Closeable {
+    private val tempDir = File(tempRoot, "session-${randomText()}")
+    private val lock = Any()
     private val token = randomText()
     private val nonce = randomText()
     private val listener = ServerSocket()
     private val clients = ConcurrentHashMap<Socket, Long>()
     private val closed = AtomicBoolean()
     private val errors = AtomicInteger()
-    private val saved = AtomicInteger()
+    private var saved = 0
     private val uploading = AtomicBoolean()
     private lateinit var host: String
 
@@ -72,8 +80,7 @@ class PhotoServer(
     val isClosed: Boolean get() = closed.get()
 
     fun start() {
-        tempDir.mkdirs()
-        tempDir.listFiles()?.forEach { it.delete() }
+        check(tempDir.mkdirs()) { "無法建立暫存資料夾" }
         listener.soTimeout = 250
         listener.bind(InetSocketAddress(address, 0), 4)
         host = "${address.hostAddress}:${listener.localPort}"
@@ -83,17 +90,27 @@ class PhotoServer(
     override fun close() = finish(CloseReason.LEFT)
 
     private fun finish(reason: CloseReason) {
-        if (!closed.compareAndSet(false, true)) return
+        val total = synchronized(lock) {
+            if (!closed.compareAndSet(false, true)) return
+            saved
+        }
         runCatching { listener.close() }
         clients.keys.forEach { runCatching { it.close() } }
-        onClosed(reason, saved.get())
+        // 還在解碼的那一張會因為檔案消失或已關閉而放棄，並在結束時再清一次。
+        tempDir.deleteRecursively()
+        onClosed(reason, total)
     }
 
     private fun acceptLoop() {
         val end = System.nanoTime() + limits.sessionMillis * 1_000_000
+        var nextCheck = System.nanoTime()
         while (!closed.get()) {
             val now = System.nanoTime()
             if (now - end >= 0) return finish(CloseReason.TIMEOUT)
+            if (now - nextCheck >= 0) {
+                if (!networkOk()) return finish(CloseReason.NETWORK)
+                nextCheck = now + 1_000_000_000
+            }
             clients.forEach { (socket, started) ->
                 if (now - started > limits.requestMillis * 1_000_000) runCatching { socket.close() }
             }
@@ -117,7 +134,7 @@ class PhotoServer(
                 try {
                     handle(socket)
                 } catch (_: Exception) {
-                    // 連線中斷或逾時：暫存檔已在 receive() 清除，不留紀錄。
+                    // 連線中斷或逾時：暫存檔在 receive() 清除，不留紀錄。
                 } finally {
                     clients.remove(socket)
                     runCatching { socket.close() }
@@ -187,10 +204,11 @@ class PhotoServer(
             ?: return Reply(411, "缺少檔案大小")
         if (length > limits.maxBytes) return SaveResult.TOO_LARGE.reply()
         if (length == 0L) return SaveResult.UNSUPPORTED.reply()
-        if (saved.get() >= limits.maxPhotos) return Reply(409, "這次已達 ${limits.maxPhotos} 張上限")
+        if (synchronized(lock) { saved } >= limits.maxPhotos) return Reply(409, "這次已達 ${limits.maxPhotos} 張上限")
         if (tempDir.usableSpace - length < limits.minFreeBytes) return SaveResult.NO_SPACE.reply()
         if (!uploading.compareAndSet(false, true)) return Reply(503, "上一張還在處理，請稍候")
-        val temp = File(tempDir, "upload-${randomText()}")
+        val temp = File(tempDir, "upload")
+        val staged = File(tempDir, "staged")
         try {
             if (request.headers["expect"].equals("100-continue", ignoreCase = true)) {
                 output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray())
@@ -206,12 +224,16 @@ class PhotoServer(
                     left -= n
                 }
             }
-            if (closed.get()) throw IOException("已關閉")
-            val result = save(temp)
-            if (result == SaveResult.SAVED) onSaved(saved.incrementAndGet())
-            return result.reply()
+            val prepared = prepare(temp, staged)
+            if (prepared != SaveResult.SAVED) return prepared.reply()
+            return synchronized(lock) {
+                if (closed.get()) throw IOException("已關閉")
+                commit(staged).also { if (it == SaveResult.SAVED) onSaved(++saved) }
+            }.reply()
         } finally {
             temp.delete()
+            staged.delete()
+            if (closed.get()) tempDir.deleteRecursively()
             uploading.set(false)
         }
     }
@@ -270,8 +292,13 @@ fun sameNetwork(a: InetAddress, b: InetAddress, prefix: Int): Boolean {
     return (bits(a) xor bits(b)) ushr (32 - prefix) == 0 || a == b
 }
 
+/** 開始接收時使用的位址是否仍在原本的有線或 Wi-Fi 介面上。 */
+fun stillOnLan(address: Inet4Address): Boolean = findLanAddresses().any { it.first == address }
+
 /** 目前有線或 Wi-Fi 的區域 IPv4；不使用 VPN、行動網路、熱點或其他介面。 */
-fun findLanAddress(): Pair<Inet4Address, Int>? = runCatching {
+fun findLanAddress(): Pair<Inet4Address, Int>? = findLanAddresses().firstOrNull()
+
+private fun findLanAddresses(): List<Pair<Inet4Address, Int>> = runCatching {
     NetworkInterface.getNetworkInterfaces().asSequence()
         .filter { it.name.matches(Regex("(eth|wlan)[0-9]")) && it.isUp && !it.isLoopback }
         .sortedBy { it.name }
@@ -280,25 +307,27 @@ fun findLanAddress(): Pair<Inet4Address, Int>? = runCatching {
             (entry.address as? Inet4Address)?.takeIf { it.isSiteLocalAddress }
                 ?.let { it to entry.networkPrefixLength.toInt() }
         }
-        .firstOrNull()
-}.getOrNull()
+        .toList()
+}.getOrDefault(emptyList())
 
 private fun uploadPage(nonce: String, limits: ServerLimits): String = """<!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>傳照片到幸福電視</title>
 <style nonce="$nonce">
 body{margin:0;padding:28px 20px;background:#0a111c;color:#f5f2ed;font:18px/1.6 -apple-system,sans-serif}
-h1{font-size:26px;margin:0 0 8px}p{color:#d6d9df;margin:8px 0}
+h1{font-size:26px;margin:0 0 8px}.warn{color:#ffc66d}p{color:#d6d9df;margin:8px 0}
 label,button{display:block;width:100%;box-sizing:border-box;margin:20px 0;padding:18px;border:0;border-radius:14px;
 background:#ffc66d;color:#0a111c;font:600 20px/1.3 inherit;font-family:inherit;text-align:center}
 input{position:absolute;opacity:0;width:1px;height:1px}input:focus+label{outline:3px solid #fff}
 button{background:#42362b;color:#fff5e6}li{margin:6px 0}[hidden]{display:none}
 </style></head><body>
 <h1>傳照片到幸福電視</h1>
-<p>照片只會傳到你家的電視，不會上傳到網路。請只在自己家裡的 Wi-Fi 使用。</p>
+<p>照片只會傳到你家的電視，不會上傳到網路。</p>
+<p class="warn">傳輸沒有加密：連在同一個 Wi-Fi 的人，理論上可能攔截到照片。請只在自己家裡的 Wi-Fi 使用。</p>
 <input id="pick" type="file" multiple accept="image/jpeg,image/png,image/webp">
 <label id="choose" for="pick">選擇照片</label>
 <p id="state" role="status">一次最多 ${limits.maxPhotos} 張，每張 ${limits.maxBytes / 1024 / 1024} MB 以內。</p>
+<p>iPhone 的 HEIC 照片通常會自動轉成 JPEG；選不到或失敗時，請先另存成 JPEG。</p>
 <ul id="list"></ul><button id="done" hidden>完成並關閉</button>
 <script nonce="$nonce">
 (function(){
@@ -313,14 +342,16 @@ state.textContent=r.ok?"完成，電視已停止接收。可以關閉這個頁�
 if(r.ok){choose.hidden=true;done.hidden=true}})}
 done.onclick=finish;
 pick.onchange=async function(){
-var files=Array.from(pick.files).slice(0,${limits.maxPhotos}),bad=0;if(!files.length)return;
+var all=Array.from(pick.files),files=all.slice(0,${limits.maxPhotos}),bad=0;if(!all.length)return;
 pick.disabled=true;choose.hidden=true;done.hidden=true;list.textContent="";
+function note(t){var li=document.createElement("li");li.textContent=t;list.appendChild(li)}
+if(all.length>files.length)note("你選了 "+all.length+" 張，一次最多 ${limits.maxPhotos} 張，後面 "+(all.length-files.length)+" 張不會傳。");
 for(var i=0;i<files.length;i++){
 state.textContent="正在傳第 "+(i+1)+" 張，共 "+files.length+" 張，請不要關閉畫面";
 var r=files[i].size>${limits.maxBytes}?{ok:false,text:"照片太大"}:await send("/photo",files[i]);
-var li=document.createElement("li");li.textContent="第 "+(i+1)+" 張："+r.text;list.appendChild(li);if(!r.ok)bad++}
+note("第 "+(i+1)+" 張："+r.text);if(!r.ok)bad++}
 pick.value="";pick.disabled=false;
-if(bad){state.textContent=bad+" 張沒有成功，可以重新選擇，或直接完成。";choose.hidden=false;done.hidden=false}
+if(bad||all.length>files.length){state.textContent=(bad?bad+" 張沒有成功。":"")+"可以再選其他照片，或直接完成。";choose.hidden=false;done.hidden=false}
 else await finish()};
 })();
 </script></body></html>"""

@@ -26,87 +26,121 @@ def make_files(folder: Path):
     (folder / "empty").write_bytes(b"")
 
 
-def run(t):
-    """t 是 tv_test 模組，提供遙控器、截圖與判斷工具。開始時焦點在首頁「影音」。"""
-    adb, keys, expect, focus, shot = t.adb, t.keys, t.expect, t.expect_focus, t.shot
-    folder = Path("test-photos")
-    make_files(folder)
-    adb("shell", "rm", "-rf", REMOTE)
-    adb("push", str(folder), REMOTE)
-    expect("模擬電視有 nc", "nc" in adb("shell", "command -v nc || true"))
-    uid = re.search(r"uid:(\d+)", adb("shell", "pm", "list", "packages", "-U", t.PKG))[1]
-    tokens = []
+class Tools:
+    """t 是 tv_test 模組，提供遙控器、截圖與判斷工具；套件名稱以 t.PKG 為準。"""
 
-    def color():
-        return t.capture().getpixel(SPOT)
+    def __init__(self, t):
+        self.t = t
+        self.tokens = []
+        self.folder = Path("test-photos")
+        t.adb("shell", "rm", "-rf", REMOTE)
+        t.adb("push", str(self.folder), REMOTE)
+        t.expect("模擬電視有 nc", "nc" in t.adb("shell", "command -v nc || true"))
+        self.uid = re.search(r"uid:(\d+)", t.adb("shell", "pm", "list", "packages", "-U", t.PKG))[1]
 
-    def near(a, b):
+    def color(self):
+        return self.t.capture().getpixel(SPOT)
+
+    def near(self, a, b):
         return sum(abs(x - y) for x, y in zip(a, b)) < 40
 
-    def wait_color(label, wanted, seconds=8):
+    def wait_color(self, label, wanted, seconds=8):
         end = time.time() + seconds
-        while not near(color(), wanted) and time.time() < end:
+        while not self.near(self.color(), wanted) and time.time() < end:
             time.sleep(.5)
-        expect(label, near(color(), wanted), f"{color()} 應為 {wanted}")
+        self.t.expect(label, self.near(self.color(), wanted), f"{self.color()} 應為 {wanted}")
 
-    def sockets():
-        """本 App 目前的 TCP 連線（本機位址, 狀態）；讀不到就失敗。"""
+    def sockets(self):
+        """本 App 目前的 TCP 連線（本機位址, 狀態）；讀不到就失敗。這是當下快照，不是流量監看。"""
         found = []
         for name in ("tcp", "tcp6"):
-            rows = adb("shell", "cat", f"/proc/net/{name}").splitlines()
+            rows = self.t.adb("shell", "cat", f"/proc/net/{name}").splitlines()
             assert rows and "local_address" in rows[0], "讀不到連線清單"
-            found += [(r.split()[1], r.split()[3]) for r in rows[1:] if r.split()[7] == uid]
+            found += [(r.split()[1], r.split()[3]) for r in rows[1:] if r.split()[7] == self.uid]
         return found
 
-    def open_album():
-        t.go_to(5, 0)
-        keys("DPAD_CENTER")
-        keys("DPAD_RIGHT")
-        focus("設定頁向右", "照片與輪播", 3)
-        keys("DPAD_CENTER")
-        focus("照片頁", "匯入照片")
+    def restart(self):
+        self.t.adb("shell", "am", "force-stop", self.t.PKG)
+        self.t.start()
 
-    def open_import():
-        keys("DPAD_CENTER")
+    def open_album(self):
+        self.t.go_to(5, 0)
+        self.t.keys("DPAD_CENTER")
+        self.t.keys("DPAD_RIGHT")
+        self.t.expect_focus("設定頁向右", "照片與輪播", 3)
+        self.t.keys("DPAD_CENTER")
+        self.t.expect_focus("照片頁", "匯入照片")
+
+    def open_import(self):
+        t = self.t
+        t.keys("DPAD_CENTER")
         time.sleep(1)
-        focus("匯入頁", "停止並返回", 1)
+        t.expect_focus("匯入頁", "停止並返回", 1)
         t.capture().save("qr.png")
         result = subprocess.run(["zbarimg", "-q", "--raw", "qr.png"], capture_output=True, text=True)
         Path("qr.png").unlink()
         m = re.fullmatch(r"http://(10\.0\.2\.\d+:\d+)/#([\w-]{22})", result.stdout.strip())
-        expect("QR Code 掃得到，內容是區域網址", bool(m))
-        tokens.append(m[2])
-        listening = sockets()
-        expect("只有一個接收埠，綁定區域 IPv4",
-               len(listening) == 1 and listening[0][1] == "0A" and re.fullmatch(
-                   r"(0{16}FFFF0{4})?[0-9A-F]{2}02000A:[0-9A-F]{4}", listening[0][0]) is not None, str(listening))
+        t.expect("QR Code 掃得到，內容是區域網址", bool(m))
+        self.tokens.append(m[2])
+        listening = self.sockets()
+        t.expect("只有一個接收埠，綁定區域 IPv4",
+                 len(listening) == 1 and listening[0][1] == "0A" and re.fullmatch(
+                     r"(0{16}FFFF0{4})?[0-9A-F]{2}02000A:[0-9A-F]{4}", listening[0][0]) is not None, str(listening))
         return m[1], m[2]
 
-    def request(host, raw_head, file):
-        """從模擬電視內部直接送出一個 HTTP 請求；回傳（狀態碼, 內容, nc 結束碼）。"""
+    def head(self, host, token, size, path="/photo", origin=None, host_header=None):
+        return (f"POST {path} HTTP/1.1\r\nHost: {host_header or host}\r\nOrigin: {origin or 'http://' + host}\r\n"
+                f"X-Happy-Token: {token}\r\nContent-Length: {size}\r\n\r\n")
+
+    def push_head(self, text):
         head = Path("request-head")
-        head.write_bytes(raw_head.encode())
-        adb("push", str(head), f"{REMOTE}/head")
+        head.write_bytes(text.encode())
+        self.t.adb("push", str(head), f"{REMOTE}/head")
         head.unlink()
+
+    def request(self, host, raw_head, file):
+        """從模擬電視內部直接送出一個 HTTP 請求；回傳（狀態碼, 內容, nc 結束碼）。"""
+        self.push_head(raw_head)
         ip, port = host.split(":")
-        out = adb("shell", f"cd {REMOTE}; cat head {file} > request; nc -w 5 {ip} {port} < request > reply 2>&1; "
-                           f"echo \"exit $?\"; cat reply")
+        out = self.t.adb("shell", f"cd {REMOTE}; cat head {file} > request; nc -w 5 {ip} {port} < request > reply 2>&1; "
+                                  f"echo \"exit $?\"; cat reply")
         exit_line, _, reply = out.partition("\n")
         m = re.match(r"HTTP/1\.1 (\d{3}) ", reply)
         return int(m[1]) if m else 0, reply, int(exit_line.split()[1])
 
-    def send(host, token, path="/photo", file="empty", origin=None, host_header=None, length=None):
-        size = (folder / file).stat().st_size if length is None else length
-        code, reply, status = request(host, (
-            f"POST {path} HTTP/1.1\r\nHost: {host_header or host}\r\nOrigin: {origin or 'http://' + host}\r\n"
-            f"X-Happy-Token: {token}\r\nContent-Length: {size}\r\n\r\n"), file)
-        return code, reply, status
+    def send(self, host, token, path="/photo", file="empty", origin=None, host_header=None, length=None):
+        size = (self.folder / file).stat().st_size if length is None else length
+        return self.request(host, self.head(host, token, size, path, origin, host_header), file)
 
-    def expect_closed(label, host, token):
+    def expect_closed(self, label, host, token):
         time.sleep(1)
-        code, reply, status = send(host, token)
-        expect(f"{label}：連線埠已關閉", status != 0 and "refused" in reply.lower() and not sockets(),
-               f"{code} {status} {reply[:200]} {sockets()}")
+        code, reply, status = self.send(host, token)
+        self.t.expect(f"{label}：連線埠已關閉", status != 0 and "refused" in reply.lower() and not self.sockets(),
+                      f"{code} {status} {reply[:200]} {self.sockets()}")
+
+    def import_files(self, *names):
+        """從照片頁開始，匯入後回到照片頁。"""
+        host, token = self.open_import()
+        for name in names:
+            code, reply, _ = self.send(host, token, file=name)
+            self.t.expect(f"收到 {name}", code == 200, reply[-200:])
+        self.t.expect("完成", self.send(host, token, "/done")[0] == 200)
+        self.t.keys("DPAD_CENTER")
+        self.t.expect_focus("回到照片頁", "匯入照片")
+
+    def shot_without_qr(self, name):
+        """公開的截圖不保留 QR Code，即使代碼早已失效。"""
+        self.t.shot(name, hide=(1180, 180, 1860, 900))
+
+
+def run(t):
+    """開始與結束時，焦點都在首頁「影音」。"""
+    adb, keys, expect, focus, shot = t.adb, t.keys, t.expect, t.expect_focus, t.shot
+    make_files(Path("test-photos"))
+    k = Tools(t)
+    tokens = k.tokens
+    color, near, wait_color, sockets, restart = k.color, k.near, k.wait_color, k.sockets, k.restart
+    open_album, open_import, request, send, expect_closed = k.open_album, k.open_import, k.request, k.send, k.expect_closed
 
     # 沒有照片
     global LANDSCAPE
@@ -117,7 +151,7 @@ def run(t):
 
     # 匯入：先試各種應該被拒絕的情況
     host, token = open_import()
-    shot("21-import")
+    k.shot_without_qr("21-import")
     code, page, _ = request(host, f"GET / HTTP/1.1\r\nHost: {host}\r\n\r\n", "empty")
     expect("手機頁面可開啟，且不含代碼", code == 200 and "傳照片到幸福電視" in page and token not in page, page[:200])
     for label, wanted, args in (
@@ -155,10 +189,6 @@ def run(t):
     wait_color("首頁顯示預設照片", BLUE)
     shot("24-home-photo")
 
-    def restart():
-        adb("shell", "am", "force-stop", t.PKG)
-        t.start()
-
     restart()
     wait_color("完全關閉後重開，照片還在", BLUE)
     adb("install", "-r", t.apk)
@@ -172,16 +202,16 @@ def run(t):
     keys("DPAD_RIGHT")
     focus("往右到照片", "照片 2")
     keys("DPAD_CENTER")
-    focus("單張照片頁", "位置：置中", 4)
+    focus("單張照片頁", "位置：置中", 5)
     keys("DPAD_CENTER", "DPAD_CENTER")
-    focus("切換位置", "位置：偏右", 4)
+    focus("切換位置", "位置：偏右", 5)
     image = t.capture()
     expect("偏右時照片在右側，左側是底色",
            near(image.getpixel(SPOT), GREEN) and sum(image.getpixel((100, 60))) < 120, str(image.getpixel((100, 60))))
     shot("25-photo-right")
     keys("DPAD_RIGHT")
     keys("DPAD_CENTER")
-    focus("設為預設", "已是預設照片", 4)
+    focus("設為預設", "已是預設照片", 5)
     keys("BACK")
     focus("返回照片頁停在同一張", "照片 2・預設")
 
@@ -212,11 +242,6 @@ def run(t):
     after = memory()
     print(f"記憶體：輪播前 {before} MB，一輪後 {after} MB", flush=True)
     expect("輪播沒有持續增加記憶體", after < before + 60, f"{before} -> {after}")
-    keys("DPAD_CENTER")
-    time.sleep(35)
-    keys("BACK")
-    expect("離開首頁期間沒有輪播", near(color(), GREEN), str(color()))
-
     # 離開、待機、多次錯誤都要關閉
     restart()
     open_album()
@@ -242,41 +267,16 @@ def run(t):
         send(host, "wrong")
     expect_closed("錯誤 5 次後", host, token)
 
-    # 照片損壞：需要模擬器的管理權限才能弄壞檔案
-    restart()
-    if "cannot" in adb("root"):
-        print("未測｜照片損壞（這個模擬器不能取得管理權限）", flush=True)
-    else:
-        time.sleep(3)
-        adb("wait-for-device")
-        base = f"/data/data/{t.PKG}/files"
-        stored = adb("shell", f"ls {base}/photos").split()
-        expect("存檔只有三張 jpg", len(stored) == 3 and all(re.fullmatch(r"[0-9a-f]{32}\.jpg", x) for x in stored), str(stored))
-        raw = b"".join(adb("exec-out", "cat", f"{base}/photos/{x}", binary=True) for x in stored)
-        expect("存檔不含附加資訊", b"SECRET" not in raw and b"Exif" not in raw)
-        expect("暫存檔已清除", not adb("shell", f"ls /data/data/{t.PKG}/cache/incoming").split())
-        main = re.search(r"(?m)^main (\w+)", adb("shell", f"cat {base}/album.txt"))[1]
-        adb("shell", f"echo broken > {base}/photos/{main}.jpg")
-        restart()
-        wait_color("預設照片損壞時改用下一張", PURPLE)
-        for x in stored:
-            adb("shell", f"echo broken > {base}/photos/{x}")
-        restart()
-        wait_color("全部損壞時回到替代背景", LANDSCAPE)
-        adb("unroot")
-        time.sleep(3)
-        adb("wait-for-device")
-
     # 刪除
     restart()
     open_album()
     keys("DPAD_DOWN")
     keys("DPAD_CENTER")
-    for _ in range(2):
+    for _ in range(3):
         keys("DPAD_RIGHT")
-    focus("到刪除按鈕", "刪除", 4)
+    focus("到刪除按鈕", "刪除", 5)
     keys("DPAD_CENTER")
-    focus("刪除要再按一次", "再按一次刪除", 4)
+    focus("刪除要再按一次", "再按一次刪除", 5)
     keys("DPAD_CENTER")
     focus("刪除後回照片頁", "匯入照片")
     expect("剩下兩張", any(x.startswith("共 2 張") for x in t.texts(t.screen())))

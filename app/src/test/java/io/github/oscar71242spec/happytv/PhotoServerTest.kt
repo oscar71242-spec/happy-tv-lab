@@ -29,7 +29,10 @@ class PhotoServerTest {
     private fun open(limits: ServerLimits = small, save: (File) -> SaveResult = {
         synchronized(received) { received += it.readBytes() }
         SaveResult.SAVED
-    }) = PhotoServer(local, 8, dir, save, {}, { r, _ -> reason.set(r) }, limits).also { it.start(); server = it }
+    }) = PhotoServer(local, 8, dir, { from, to -> save(from).also { from.copyTo(to) } }, { SaveResult.SAVED },
+        {}, { r, _ -> reason.set(r) }, limits).also { it.start(); server = it }
+
+    private fun uploads() = dir.walk().filter { it.isFile }.toList()
 
     @After fun cleanUp() {
         server?.close()
@@ -78,9 +81,14 @@ class PhotoServerTest {
         fail("連線埠仍然開著")
     }
 
+    private fun assertReason(expected: CloseReason) {
+        repeat(40) { if (reason.get() == null) Thread.sleep(50) }
+        assertEquals(expected, reason.get())
+    }
+
     private fun waitNoTemp() {
-        repeat(60) { if (dir.list()!!.isNotEmpty()) Thread.sleep(50) }
-        assertEquals(emptyList<String>(), dir.list()!!.toList())
+        repeat(60) { if (uploads().isNotEmpty()) Thread.sleep(50) }
+        assertEquals(emptyList<File>(), uploads())
     }
 
     @Test fun photoIsReceivedAndTempFileRemoved() {
@@ -94,7 +102,7 @@ class PhotoServerTest {
     @Test fun codeIsLongRandomAndOnlyInFragment() {
         val s = open()
         assertTrue(s.token.matches(Regex("[A-Za-z0-9_-]{22}")))
-        val other = PhotoServer(local, 8, dir, { SaveResult.SAVED }, {}, { _, _ -> }, small).also { it.start() }
+        val other = PhotoServer(local, 8, dir, { _, _ -> SaveResult.SAVED }, { SaveResult.SAVED }, {}, { _, _ -> }, small).also { it.start() }
         assertFalse(s.token == other.token)
         other.close()
         val page = exchange(s, "GET / HTTP/1.1\r\nHost: ${s.host}\r\n\r\n".toByteArray())
@@ -121,7 +129,7 @@ class PhotoServerTest {
         val s = open()
         repeat(5) { post(s, token = "wrong") }
         waitClosed(s)
-        assertEquals(CloseReason.TOO_MANY_ERRORS, reason.get())
+        assertReason(CloseReason.TOO_MANY_ERRORS)
     }
 
     @Test fun doneRevokesTheCodeAndClosesThePort() {
@@ -129,7 +137,7 @@ class PhotoServerTest {
         post(s)
         assertEquals(200, status(post(s, "/done", ByteArray(0))))
         waitClosed(s)
-        assertEquals(CloseReason.DONE, reason.get())
+        assertReason(CloseReason.DONE)
     }
 
     @Test fun leavingClosesThePortAndActiveUpload() {
@@ -139,7 +147,7 @@ class PhotoServerTest {
             "POST /photo HTTP/1.1\r\nHost: ${s.host}\r\nOrigin: http://${s.host}\r\nX-Happy-Token: ${s.token}\r\nContent-Length: 900\r\n\r\nabc".toByteArray(),
         )
         Thread.sleep(200)
-        assertEquals(1, dir.list()!!.size)
+        assertEquals(1, uploads().size)
         s.close()
         waitClosed(s)
         waitNoTemp()
@@ -147,10 +155,117 @@ class PhotoServerTest {
         socket.close()
     }
 
+    /** 存檔分成兩步，可以在任一步停住，用來測關閉與存檔同時發生。 */
+    private inner class Slow(limits: ServerLimits = small) {
+        val preparing = CountDownLatch(1)
+        val letPrepare = CountDownLatch(1)
+        val committing = CountDownLatch(1)
+        val letCommit = CountDownLatch(1)
+        val commits = AtomicInteger()
+        val total = AtomicInteger(-1)
+        val s = PhotoServer(local, 8, dir, { from, to ->
+            preparing.countDown(); letPrepare.await(5, TimeUnit.SECONDS)
+            from.copyTo(to); SaveResult.SAVED
+        }, {
+            committing.countDown(); letCommit.await(5, TimeUnit.SECONDS)
+            commits.incrementAndGet(); SaveResult.SAVED
+        }, {}, { r, n -> total.set(n); reason.set(r) }, limits).also { it.start(); server = it }
+        val reply = AtomicReference("")
+        val upload = Thread { reply.set(runCatching { post(s) }.getOrDefault("")) }.apply { start() }
+
+        fun assertNothingSaved(why: CloseReason) {
+            waitClosed(s)
+            assertReason(why)
+            assertEquals(0, total.get())
+            letPrepare.countDown()
+            upload.join(5000)
+            Thread.sleep(200)
+            assertEquals(0, commits.get())
+            assertReason(why)
+            assertFalse(status(reply.get()) == 200)
+            waitNoTemp()
+            repeat(40) { if (dir.list()!!.isNotEmpty()) Thread.sleep(50) }
+            assertEquals("本輪暫存資料夾要清除", 0, dir.list()!!.size)
+        }
+    }
+
+    @Test fun leavingWhileDecodingSavesNothing() {
+        val t = Slow()
+        assertTrue(t.preparing.await(5, TimeUnit.SECONDS))
+        t.s.close()
+        t.assertNothingSaved(CloseReason.LEFT)
+    }
+
+    @Test fun timeoutWhileDecodingSavesNothing() {
+        val t = Slow(small.copy(sessionMillis = 600))
+        assertTrue(t.preparing.await(5, TimeUnit.SECONDS))
+        t.assertNothingSaved(CloseReason.TIMEOUT)
+    }
+
+    @Test fun doneFromAnotherConnectionWhileDecodingSavesNothing() {
+        val t = Slow()
+        assertTrue(t.preparing.await(5, TimeUnit.SECONDS))
+        assertEquals(200, status(post(t.s, "/done", ByteArray(0))))
+        t.assertNothingSaved(CloseReason.DONE)
+    }
+
+    @Test fun closingWaitsForACommitAndCountsIt() {
+        val t = Slow()
+        t.letPrepare.countDown()
+        assertTrue(t.committing.await(5, TimeUnit.SECONDS))
+        val closing = Thread { t.s.close() }.apply { start() }
+        Thread.sleep(200)
+        assertFalse("存檔最後一步還沒完成，不可以先回報關閉", t.s.isClosed)
+        t.letCommit.countDown()
+        closing.join(5000)
+        assertEquals(1, t.commits.get())
+        assertEquals(1, t.total.get())
+    }
+
+    @Test fun reopeningImmediatelyIsNotAffectedByTheOldSession() {
+        val old = Slow()
+        assertTrue(old.preparing.await(5, TimeUnit.SECONDS))
+        old.s.close()
+        val fresh = open()
+        assertEquals(200, status(post(fresh)))
+        old.letPrepare.countDown()
+        old.upload.join(5000)
+        assertEquals(200, status(post(fresh)))
+        assertEquals(0, old.commits.get())
+        assertEquals(2, received.size)
+        assertFalse(fresh.isClosed)
+    }
+
+    @Test fun losingTheNetworkClosesTheServer() {
+        val ok = AtomicReference(true)
+        val s = PhotoServer(local, 8, dir, { _, _ -> SaveResult.SAVED }, { SaveResult.SAVED }, {},
+            { r, _ -> reason.set(r) }, small, networkOk = { ok.get() }).also { it.start(); server = it }
+        Thread.sleep(1200)
+        assertFalse(s.isClosed)
+        ok.set(false)
+        waitClosed(s)
+        assertReason(CloseReason.NETWORK)
+    }
+
+    /** 用不同的來源位址實際連線：同網段可以，不同網段一連上就被切斷。 */
+    @Test fun otherNetworksAreDisconnected() {
+        val s = PhotoServer(local, 24, dir, { _, _ -> SaveResult.SAVED }, { SaveResult.SAVED }, {}, { _, _ -> }, small)
+            .also { it.start(); server = it }
+        fun from(last: ByteArray) = Socket(local, s.port, InetAddress.getByAddress(last), 0).use {
+            it.soTimeout = 3000
+            runCatching {
+                it.getOutputStream().write("GET / HTTP/1.1\r\nHost: ${s.host}\r\n\r\n".toByteArray())
+                it.getInputStream().readBytes().decodeToString()
+            }.getOrDefault("")
+        }
+        assertEquals(200, status(from(byteArrayOf(127, 0, 0, 9))))
+        assertEquals("", from(byteArrayOf(127, 0, 1, 9)))
+    }
+
     @Test fun sessionTimesOut() {
         val s = open(small.copy(sessionMillis = 400))
         waitClosed(s)
-        assertEquals(CloseReason.TIMEOUT, reason.get())
+        assertReason(CloseReason.TIMEOUT)
     }
 
     @Test fun tooLargeOrUnclearSizeIsRefusedBeforeReading() {
@@ -209,7 +324,7 @@ class PhotoServerTest {
         val s = open(small.copy(maxErrors = 100), save = { names += it; SaveResult.SAVED })
         assertEquals(404, status(post(s, "/photo/../../evil.jpg")))
         assertEquals(200, status(post(s, extra = "Content-Disposition: attachment; filename=\"../../evil.jpg\"\r\n")))
-        assertEquals(dir.canonicalFile, names.single().canonicalFile.parentFile)
+        assertEquals(dir.canonicalFile, names.single().canonicalFile.parentFile.parentFile)
         assertFalse("evil" in names.single().name)
     }
 

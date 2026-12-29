@@ -36,6 +36,7 @@ data class Album(
     fun encode(): String = buildString {
         append("happytv-album 1\nmain ${main ?: "-"}\nseconds $seconds\nfade $fade\n")
         photos.forEach { append("photo ${it.id} ${it.place.name}\n") }
+        append("end ${photos.size}\n")
     }
 
     companion object {
@@ -45,18 +46,20 @@ data class Album(
 
         fun isId(text: String) = ID.matches(text)
 
-        /** 內容損壞時，用實際存在的照片重建；不存在的照片會被略過。 */
-        fun decode(text: String?, files: Set<String>): Album {
+        /**
+         * 不存在的照片會略過；存在但索引沒有的照片一律保留在最後面。
+         * 索引損壞、寫到一半或遺失，都不會因此少掉照片。
+         */
+        fun decode(text: String?, files: List<String>): Album {
             val lines = text?.lines().orEmpty()
-            val ids = files.filter(::isId).toSet()
+            val ids = files.filter(::isId).distinct()
             val known = lines.map { it.split(" ") }.filter { it.size == 3 && it[0] == "photo" && it[1] in ids }
                 .map { p -> Photo(p[1], Place.entries.firstOrNull { it.name == p[2] } ?: Place.CENTER) }
                 .distinctBy { it.id }
-            val valid = lines.firstOrNull() == "happytv-album 1"
-            val photos = if (valid) known else known + (ids - known.map { it.id }.toSet()).sorted().map { Photo(it) }
+            val photos = known + (ids - known.map { it.id }.toSet()).map { Photo(it) }
             fun value(key: String) = lines.firstOrNull { it.startsWith("$key ") }?.substringAfter(' ')
             return Album(
-                photos = photos.take(MAX),
+                photos = photos,
                 main = value("main")?.takeIf { m -> photos.any { it.id == m } } ?: photos.firstOrNull()?.id,
                 seconds = value("seconds")?.toIntOrNull()?.takeIf { it in INTERVALS } ?: 0,
                 fade = value("fade") != "false",

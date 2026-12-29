@@ -12,7 +12,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 80
     outputs:
       sha256: ${{ steps.apk.outputs.sha256 }}
       cert: ${{ steps.apk.outputs.cert }}
@@ -30,8 +30,20 @@ jobs:
           python3 scripts/no_outbound.py
           /usr/bin/python3 scripts/test_verify_apk.py
           /usr/bin/python3 scripts/test_focus_frame.py
-      - name: 單元測試
-        run: gradle --no-daemon testDebugUnitTest
+      - name: 單元測試與測試建置
+        run: |
+          gradle --no-daemon testDebugUnitTest assembleDebug
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total = sum(int(ET.parse(f).getroot().get("tests")) for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"))
+          print(f"單元測試 {total} 項通過")
+          assert total >= 49
+          PY
+      - name: 用真正的 Chrome 操作手機頁面
+        run: |
+          CLASSES=$(find app/build -type d -path '*debug*' -name happytv -path '*oscar71242spec*' | sed 's#/io/github/.*##' | sort -u | tr '\n' ':')
+          STDLIB=$(find ~/.gradle/caches -name 'kotlin-stdlib-2.2.20.jar' | head -1)
+          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" python3 scripts/page_test.py "$CLASSES$STDLIB"
       - name: 以一次性金鑰建置 release
         run: |
           export HAPPYTV_KEYSTORE="$RUNNER_TEMP/test.jks"
@@ -83,7 +95,7 @@ jobs:
           arch: x86
           profile: tv_1080p
           disable-animations: true
-          script: /usr/bin/python3 scripts/tv_test.py dist/tv.apk
+          script: /usr/bin/python3 scripts/tv_test.py dist/tv.apk app/build/outputs/apk/debug/app-debug.apk
       - name: 保存模擬畫面（不含 APK）
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
