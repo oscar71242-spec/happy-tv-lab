@@ -120,6 +120,13 @@ class PhotoServer(
             } catch (_: SocketTimeoutException) {
                 continue
             } catch (_: IOException) {
+                // 網路中斷時，系統可能先切斷接收埠、稍後才移除位址；先停止接收，再確認原因。
+                runCatching { listener.close() }
+                repeat(10) {
+                    if (closed.get()) return
+                    if (!networkOk()) return finish(CloseReason.NETWORK)
+                    Thread.sleep(200)
+                }
                 return finish(CloseReason.FAILED)
             }
             if (!sameNetwork(address, socket.inetAddress, prefixLength) || clients.size >= limits.maxClients) {
