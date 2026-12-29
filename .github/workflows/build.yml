@@ -22,9 +22,9 @@ jobs:
         run: |
           ./scripts/make-key.ps1 -OutDir rehearsal -RehearsalPassword rehearsal-only-123
           $left = @(Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq "CN=Happy TV")
-          if ($left.Count) { throw "憑證清單還有金鑰" }
+          if ($left.Count) { throw "key left in certificate store" }
           try { ./scripts/make-key.ps1 -OutDir rehearsal -RehearsalPassword x; $again = $true } catch { $again = $false }
-          if ($again) { throw "重複執行時蓋掉了既有金鑰" }
+          if ($again) { throw "existing key was overwritten" }
           exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: rehearsal-key, path: rehearsal, retention-days: 1, if-no-files-found: error }
