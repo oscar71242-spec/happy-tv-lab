@@ -23,6 +23,20 @@ jobs:
           ./scripts/make-key.ps1 -OutDir rehearsal -RehearsalPassword rehearsal-only-123
           $left = @(Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq "CN=Happy TV")
           if ($left.Count) { throw "key left in certificate store" }
+          $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $who = @((Get-Acl rehearsal).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)
+          if ($who.Count -ne 1 -or $who[0] -ne $me) { throw "folder is readable by others: $who" }
+          ./scripts/make-key.ps1 -OutDir rehearsal -Copy -NoWait
+          if ((Get-Clipboard -Raw) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\rehearsal\happytv.pfx"))) { throw "clipboard mismatch" }
+          ./scripts/make-key.ps1 -OutDir rehearsal -Clear
+          if (Get-Clipboard -Raw) { throw "clipboard not cleared" }
+          if (@(Get-ChildItem rehearsal).Count -ne 2) { throw "unexpected files" }
+          $env:OneDrive = "$PWD\cloud"
+          try { ./scripts/make-key.ps1 -OutDir cloud\key -RehearsalPassword x; $synced = $true } catch { $synced = $false }
+          if ($synced) { throw "synced folder was accepted" }
+          New-Item -ItemType Directory other | Out-Null; Set-Content other\happytv-old.txt x
+          try { ./scripts/make-key.ps1 -OutDir other -RehearsalPassword x; $used = $true } catch { $used = $false }
+          if ($used -or @(Get-ChildItem other).Count -ne 1) { throw "existing folder was reused" }
           try { ./scripts/make-key.ps1 -OutDir rehearsal -RehearsalPassword x; $again = $true } catch { $again = $false }
           if ($again) { throw "existing key was overwritten" }
           exit 0
@@ -57,7 +71,7 @@ jobs:
           import glob, xml.etree.ElementTree as ET
           total = sum(int(ET.parse(f).getroot().get("tests")) for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"))
           print(f"單元測試 {total} 項通過")
-          assert total >= 49
+          assert total >= 57
           PY
       - name: 用真正的 Chrome 操作手機頁面
         run: |
@@ -113,8 +127,7 @@ jobs:
         env:
           KEY_PASSWORD: rehearsal-only-123
         run: |
-          base64 -d rehearsal/happytv-base64.txt > "$RUNNER_TEMP/rehearsal.pfx"
-          cmp "$RUNNER_TEMP/rehearsal.pfx" rehearsal/happytv.pfx
+          cp rehearsal/happytv.pfx "$RUNNER_TEMP/rehearsal.pfx"
           PRINT=$(cat rehearsal/fingerprint.txt)
           python3 scripts/resign.py sign dist/tv.apk "$RUNNER_TEMP/update-1.apk" "$RUNNER_TEMP/rehearsal.pfx" "$PRINT"
           python3 scripts/resign.py sign "$RUNNER_TEMP/next.apk" "$RUNNER_TEMP/update-2.apk" "$RUNNER_TEMP/rehearsal.pfx" "$PRINT"
@@ -174,12 +187,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          API="repos/$GITHUB_REPOSITORY"
-          gh api "$API/environments/release" > env.json
-          gh api "$API/environments/release/deployment-branch-policies" > policies.json
-          python3 scripts/check_release_guard.py env.json policies.json
           [[ $GITHUB_REF_NAME =~ ^t([2-9]|[1-9][0-9]+)$ ]] || { echo "標籤必須是 t2 以後"; exit 1; }
-          HEAD_SHA=$(gh api "$API/branches/claude%2Fstage-a2" -q .commit.sha)
+          bash scripts/release_guard.sh release
+          HEAD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/branches/claude%2Fstage-a2" -q .commit.sha)
           [[ $HEAD_SHA == "$GITHUB_SHA" ]] || { echo "標籤不是最新送審版本"; exit 1; }
           CERT=$(tr -d '[:space:]' < release-cert.txt)
           [[ $CERT =~ ^[0-9a-f]{64}$ ]] || { echo "沒有登記固定簽章指紋"; exit 1; }
@@ -205,9 +215,12 @@ jobs:
         env:
           TESTED: ${{ needs.build.outputs.sha256 }}
           CERT: ${{ needs.guard.outputs.cert }}
+          APPROVED: ${{ vars.APPROVED_SHA }}
           KEY_BASE64: ${{ secrets.HAPPYTV_KEY_BASE64 }}
           KEY_PASSWORD: ${{ secrets.HAPPYTV_KEY_PASSWORD }}
         run: |
+          # 負責人另外在 GitHub 環境設定裡填入複審通過的完整 commit。
+          [[ -n $APPROVED && $APPROVED == "$GITHUB_SHA" ]] || { echo "不是負責人登記的版本"; exit 1; }
           echo "$TESTED  tested/tv.apk" | sha256sum --check --strict
           trap 'rm -f "$RUNNER_TEMP/key.pfx"' EXIT
           (umask 077; printf %s "$KEY_BASE64" | base64 -d > "$RUNNER_TEMP/key.pfx")
@@ -284,3 +297,16 @@ jobs:
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml tv.apk > manifest.txt
           python3 scripts/verify_apk.py manifest.txt "$PKG"
           echo "公開下載的檔案核對一致：$SHA256" | tee -a "$GITHUB_STEP_SUMMARY"
+  flag-failure:
+    # 公開後的核對沒有通過：立刻標示，不刪除檔案，由負責人決定要不要撤回。
+    if: always() && github.ref_type == 'tag' && needs.publish.result != 'skipped' && needs.verify.result != 'success'
+    needs: [publish, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: 標示請勿安裝
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --prerelease --title "請勿安裝：$GITHUB_REF_NAME 核對失敗" --notes "公開後的核對沒有通過，請勿下載或安裝。執行編號：$GITHUB_RUN_ID"

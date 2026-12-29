@@ -56,20 +56,58 @@ class PhotoFilesTest {
         assertEquals(album, files.load())
     }
 
-    /** 用連結把 photos 指向唯讀位置不可靠，所以改用「目標變成刪不掉的資料夾」模擬清除失敗。 */
-    @Test fun failedRollbackIsReportedAndRetried() {
+    /**
+     * 真的 JPEG 檔、索引寫不進去、而且刪不掉：回報失敗的照片，重新開啟 App 後不可以出現，
+     * 仍然要繼續提醒；之後能刪除時要清掉，原有的照片一張都不能少。
+     */
+    @Test fun failedSaveNeverComesBackAfterRestart() {
+        val album = add(add(Album(), 50), 50)
+        val old = album.photos.associate { it.id to files.file(it.id).readBytes().toList() }
+        val stuck = PhotoFiles(root, limits, delete = { false })
+        val block = File(root, "album.txt.tmp/block").apply { mkdirs() }
+        assertEquals(SaveResult.FAILED_LEFTOVER to album, stuck.commit(album, staged()))
+        block.parentFile!!.deleteRecursively()
+        val left = File(root, "photos").listFiles()!!.single { it.extension != "jpg" }
+        assertTrue(left.isFile && left.length() == 80L)
+
+        repeat(3) {
+            val reopened = PhotoFiles(root, limits, delete = { false })
+            assertEquals(album, reopened.load())
+            assertTrue("重新開啟後仍要提醒", reopened.hasStray())
+            assertEquals("清不掉的檔案也要計入容量", SaveResult.ALBUM_FULL, reopened.commit(album, staged()).first)
+        }
+        // 索引同時損壞時，也不能把沒有完成的檔案當成照片。
+        index.writeText("garbage")
+        assertEquals(old.keys, PhotoFiles(root, limits, delete = { false }).load().photos.map { it.id }.toSet())
+
+        val healthy = PhotoFiles(root, limits)
+        assertEquals(old.keys, healthy.load().photos.map { it.id }.toSet())
+        assertFalse(left.exists())
+        assertFalse(healthy.hasStray())
+        for ((id, bytes) in old) assertEquals(bytes, healthy.file(id).readBytes().toList())
+    }
+
+    /** 在改名前被強制關閉：索引已經有編號，但照片沒有完成。 */
+    @Test fun crashBeforeFinalRenameIsNotAPhoto() {
         val album = add(Album())
-        val photos = File(root, "photos")
-        File(root, "album.txt.tmp/block").mkdirs()
-        // 索引寫入失敗後、清除之前，新檔案被換成非空資料夾。
-        val stuck = object : File(File(root, "staged").path) {
-            override fun renameTo(dest: File): Boolean = File(dest, "x").mkdirs()
+        val id = "e".repeat(32)
+        File(root, "photos/$id.new").writeBytes(ByteArray(80))
+        files.save(album.add(id))
+        assertEquals(album, PhotoFiles(root, limits).load())
+        assertEquals(listOf("${album.main}.jpg"), photoFiles())
+    }
+
+    /** 最後改名失敗：目的地被非空資料夾佔住。 */
+    @Test fun failedSaveKeepsAlbumAndIndex() {
+        val album = add(Album())
+        val broken = object : File(File(root, "staged").path) {
+            override fun renameTo(dest: File): Boolean = super.renameTo(dest).also {
+                File(dest.path.replace(".new", ".jpg"), "x").mkdirs()
+            }
         }.apply { writeBytes(ByteArray(80)) }
-        assertEquals(SaveResult.FAILED_LEFTOVER to album, files.commit(album, stuck))
-        assertTrue(files.hasStray())
-        photos.listFiles()!!.first { it.isDirectory }.let { File(it, "x").delete() }
-        assertFalse("可以清除後就不再回報", files.hasStray())
-        assertEquals(1, photoFiles().size)
+        assertEquals(SaveResult.FAILED to album, files.commit(album, broken))
+        assertEquals(album, PhotoFiles(root, limits).load())
+        assertFalse(files.hasStray())
     }
 
     @Test fun missingStagedFileChangesNothing() {

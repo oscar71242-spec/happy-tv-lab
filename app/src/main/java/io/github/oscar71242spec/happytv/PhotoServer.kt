@@ -75,6 +75,10 @@ class PhotoServer(
     private var saved = 0
     private val uploading = AtomicBoolean()
     private lateinit var host: String
+    @Volatile private var sessionEnd = 0L
+
+    /** 接收埠已經失效；正在確認原因時也不可以再存照片。 */
+    @Volatile private var broken = false
 
     /** 給 QR Code 用的完整網址；含代碼，不可寫入紀錄。 */
     val link: String get() = "http://$host/#$token"
@@ -85,6 +89,7 @@ class PhotoServer(
         listener.soTimeout = 250
         listener.bind(InetSocketAddress(address, 0), 4)
         host = "${address.hostAddress}:${listener.localPort}"
+        sessionEnd = System.nanoTime() + limits.sessionMillis * 1_000_000
         thread(name = "photo-accept", isDaemon = true) { acceptLoop() }
     }
 
@@ -102,12 +107,13 @@ class PhotoServer(
         onClosed(reason, total)
     }
 
+    private fun expired() = System.nanoTime() - sessionEnd >= 0
+
     private fun acceptLoop() {
-        val end = System.nanoTime() + limits.sessionMillis * 1_000_000
         var nextCheck = System.nanoTime()
         while (!closed.get()) {
             val now = System.nanoTime()
-            if (now - end >= 0) return finish(CloseReason.TIMEOUT)
+            if (expired()) return finish(CloseReason.TIMEOUT)
             if (now - nextCheck >= 0) {
                 if (!networkOk()) return finish(CloseReason.NETWORK)
                 nextCheck = now + 1_000_000_000
@@ -121,6 +127,7 @@ class PhotoServer(
                 continue
             } catch (_: IOException) {
                 // 網路中斷時，系統可能先切斷接收埠、稍後才移除位址；先停止接收，再確認原因。
+                broken = true
                 runCatching { listener.close() }
                 repeat(10) {
                     if (closed.get()) return
@@ -238,7 +245,8 @@ class PhotoServer(
             val prepared = prepare(temp, staged)
             if (prepared != SaveResult.SAVED) return prepared.reply()
             return synchronized(lock) {
-                if (closed.get()) throw IOException("已關閉")
+                // 不等背景檢查，直接在存檔前確認：未關閉、未逾時、網路仍在。
+                if (closed.get() || broken || expired() || !networkOk()) throw IOException("已關閉")
                 // 關閉連線不會中止解碼，所以存檔前要再確認一次有沒有超過時限。
                 if (System.nanoTime() - started > limits.requestMillis * 1_000_000) throw IOException("處理太久")
                 commit(staged).also { if (it == SaveResult.SAVED) onSaved(++saved) }

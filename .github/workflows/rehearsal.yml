@@ -1,0 +1,48 @@
+name: 發布保護演練（不含真金鑰）
+# 只用一段沒有價值的測試文字，確認「沒有核准、標籤不對、來源不對」時都拿不到。不簽章、不公開任何檔案。
+on:
+  push:
+    tags: ["r[0-9]+"]
+    branches: ["claude/rehearsal-*"]
+permissions:
+  contents: read
+jobs:
+  outside:
+    # 沒有指定環境的工作，永遠拿不到環境裡的內容。
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 環境外應該讀不到
+        env:
+          CANARY: ${{ secrets.REHEARSAL_CANARY }}
+        run: |
+          [[ -z $CANARY ]] || { echo "不通過：環境外讀得到"; exit 1; }
+          echo "通過：環境外讀不到"
+  guard:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - name: 用真正的 GitHub 設定檢查保護
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release_guard.sh rehearsal
+  protected:
+    # 刻意不等 guard：就算檢查腳本被改掉，平台本身也必須擋住錯誤的標籤與分支。
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: rehearsal
+    steps:
+      - name: 核准後才會執行到這裡
+        env:
+          CANARY: ${{ secrets.REHEARSAL_CANARY }}
+          APPROVED: ${{ vars.APPROVED_SHA }}
+        run: |
+          [[ $APPROVED == "$GITHUB_SHA" ]] || { echo "不通過：不是登記的版本"; exit 1; }
+          [[ -n $CANARY ]] || { echo "不通過：核准後仍讀不到"; exit 1; }
+          echo "已核准並讀到測試文字，標籤 $GITHUB_REF_NAME，版本 $GITHUB_SHA"

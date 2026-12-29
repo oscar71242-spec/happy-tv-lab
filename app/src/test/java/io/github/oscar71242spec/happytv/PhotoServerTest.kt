@@ -156,7 +156,7 @@ class PhotoServerTest {
     }
 
     /** 存檔分成兩步，可以在任一步停住，用來測關閉與存檔同時發生。 */
-    private inner class Slow(limits: ServerLimits = small) {
+    private inner class Slow(limits: ServerLimits = small, networkOk: () -> Boolean = { true }) {
         val preparing = CountDownLatch(1)
         val letPrepare = CountDownLatch(1)
         val committing = CountDownLatch(1)
@@ -169,7 +169,7 @@ class PhotoServerTest {
         }, {
             committing.countDown(); letCommit.await(5, TimeUnit.SECONDS)
             commits.incrementAndGet(); SaveResult.SAVED
-        }, {}, { r, n -> total.set(n); reason.set(r) }, limits).also { it.start(); server = it }
+        }, {}, { r, n -> total.set(n); reason.set(r) }, limits, networkOk).also { it.start(); server = it }
         val reply = AtomicReference("")
         val upload = Thread { reply.set(runCatching { post(s) }.getOrDefault("")) }.apply { start() }
 
@@ -238,6 +238,41 @@ class PhotoServerTest {
             repeat(20) { if (!s.isClosed) Thread.sleep(20) }
             if (s.isClosed) assertReason(CloseReason.DONE) else s.close()
         }
+    }
+
+    /** 背景檢查還沒發現斷網之前，存檔前的檢查就要擋下。 */
+    @Test fun networkLossIsCheckedRightBeforeSaving() {
+        val ok = java.util.concurrent.atomic.AtomicBoolean(true)
+        repeat(5) {
+            ok.set(true)
+            reason.set(null)
+            val t = Slow(networkOk = ok::get)
+            assertTrue(t.preparing.await(5, TimeUnit.SECONDS))
+            ok.set(false)
+            t.letPrepare.countDown()
+            t.letCommit.countDown()
+            t.upload.join(5000)
+            assertEquals(0, t.commits.get())
+            waitClosed(t.s)
+            assertReason(CloseReason.NETWORK)
+        }
+    }
+
+    /** 接收埠突然失效、正在確認原因的期間，不可以再存照片。 */
+    @Test fun brokenListenerStopsSavingImmediately() {
+        val t = Slow()
+        assertTrue(t.preparing.await(5, TimeUnit.SECONDS))
+        val field = PhotoServer::class.java.getDeclaredField("listener").apply { isAccessible = true }
+        (field.get(t.s) as java.net.ServerSocket).close()
+        Thread.sleep(300)
+        assertFalse("仍在確認原因", t.s.isClosed)
+        t.letPrepare.countDown()
+        t.letCommit.countDown()
+        t.upload.join(5000)
+        assertEquals(0, t.commits.get())
+        waitClosed(t.s)
+        assertReason(CloseReason.FAILED)
+        assertEquals(0, t.total.get())
     }
 
     @Test fun requestThatTookTooLongIsNotSaved() {
