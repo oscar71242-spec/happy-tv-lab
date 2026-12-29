@@ -145,7 +145,7 @@ adb("install", sys.argv[2])
 start()
 k = photo_flow.Tools(sys.modules[__name__])
 bad = 0
-for i in range(8):
+for i in range(16):
     k.restart()
     k.open_album()
     host, token = k.open_import()
