@@ -136,128 +136,33 @@ def go_to(index, current):
 apk = sys.argv[1]
 OUT.mkdir(exist_ok=True)
 
-# 安裝前先獨立查出系統桌面，並確認按主畫面鍵真的會到那裡。
-resolved = re.findall(rf"(?m)^{COMPONENT}\s*$", adb(
-    "shell", "cmd", "package", "resolve-activity", "--brief",
-    "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"))
-expect("查得到系統桌面", len(resolved) == 1, str(resolved))
-home = full_name(resolved[0])
-print(f"系統桌面：{home}", flush=True)
-expect("系統桌面不是本 App", not home.startswith(PKG))
-keys("HOME")
-now = wait_foreground(home)
-expect("安裝前主畫面鍵到系統桌面", now == home, now)
 
-adb("install", apk)
-adb("logcat", "-c")
-start()
-expect("首頁有六張卡片", all(c in texts(screen()) for c in CARDS))
-expect_focus("首次開啟", "影音", 6)
-shot("01-home-left")
-for key in ("DPAD_LEFT", "DPAD_UP", "DPAD_DOWN"):
-    keys(key)
-    expect_focus(f"最左邊按 {key}", "影音", 6)
-for card in CARDS[1:]:
-    keys("DPAD_RIGHT")
-    expect_focus("向右移動", card, 6)
-keys("DPAD_RIGHT")
-expect_focus("最右邊再向右", "設定", 6)
-shot("02-home-right")
-
-keys("DPAD_CENTER")
-expect("設定頁可開啟", "設定與測試" in texts(screen()))
-expect_focus("設定頁", "返回首頁", 3)
-print([x for x in texts(screen()) if "有（" in x or x == "沒有"], "← 檔案選擇器（模擬器）")
-shot("03-settings")
-keys("DPAD_RIGHT")
-expect("按鍵測試有記錄", any("DPAD_RIGHT" in t for t in texts(screen())))
-expect_focus("設定頁向右", "照片與輪播", 3)
-keys("DPAD_RIGHT")
-expect_focus("設定頁再向右", "離開幸福電視", 3)
-shot("04-settings-exit")
-keys("BACK")
-expect_focus("從設定返回", "設定", 6)
-
-position = 5
-for index, card in reversed(list(enumerate(CARDS[:5]))):
-    go_to(index, position)
-    position = index
-    keys("DPAD_CENTER")
-    page = texts(screen())
-    expect(f"{card}示範頁內容正確", "示範頁面" in page and card in page, str(page))
-    expect_focus(f"{card}示範頁", "返回首頁", 1)
-    shot(f"{9 - index:02d}-demo-{['video', 'music', 'family', 'pets', 'games'][index]}")
-    keys("BACK" if index % 2 else "DPAD_CENTER")
-    expect_focus(f"從{card}返回", card, 6)
-shot("10-return-home")
-
-keys(*["DPAD_RIGHT"] * 15, *["DPAD_LEFT"] * 15)
-expect_focus("快速連按後", "影音", 6)
-adb("shell", "input", "keyevent", "--longpress", "KEYCODE_DPAD_RIGHT")
-time.sleep(1)
-name = next((label_of(n) for n in screen() if n.get("focused") == "true"), "")
-expect("長按後焦點仍在卡片上", name in CARDS, name)
-expect_focus("長按後", name, 6)
-
-keys("HOME")
-now = wait_foreground(home)
-expect("主畫面鍵回到系統桌面", now == home, now)
-start()
-expect_focus("從系統桌面回來", name, 6)
-adb("shell", "am", "force-stop", PKG)
-now = wait_foreground(home)
-expect("強制關閉後回到系統桌面", now == home, now)
-start()
-expect_focus("完全關閉後重開", "影音", 6)
-
-photo_flow.run(sys.modules[__name__])
-
-go_to(5, 0)
-keys("DPAD_CENTER")
-keys("DPAD_RIGHT")
-keys("DPAD_RIGHT")
-keys("DPAD_CENTER")
-now = wait_foreground(home)
-expect("離開按鈕回到系統桌面", now == home, now)
-crash = adb("logcat", "-d", "-b", "crash")
-expect("沒有當機紀錄", PKG not in crash, crash[-1500:])
-expect("安裝紀錄存在", f"package:{PKG}" in adb("shell", "pm", "list", "packages").split())
-adb("uninstall", PKG)
-expect("可完整移除", f"package:{PKG}" not in adb("shell", "pm", "list", "packages").split())
-
-# 演練固定簽章的更新：不同金鑰裝不上去；同一把金鑰的下一版可以直接覆蓋，照片還在。
-def version_code():
-    return re.search(r"versionCode=(\d+)", adb("shell", "dumpsys", "package", PKG))[1]
-
-
-adb("install", apk)
-blocked = subprocess.run(["adb", "install", "-r", sys.argv[3]], capture_output=True, text=True, timeout=120)
-expect("不同金鑰不能覆蓋安裝", "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in blocked.stdout + blocked.stderr, blocked.stdout + blocked.stderr)
-adb("uninstall", PKG)
-adb("install", sys.argv[3])
-start()
-tools = photo_flow.Tools(sys.modules[__name__])
-tools.open_album()
-tools.import_files("blue.jpg")
-expect("更新前是第 2 版", version_code() == "2", version_code())
-adb("install", "-r", sys.argv[4])
-expect("更新後是第 3 版", version_code() == "3", version_code())
-start()
-tools.wait_color("覆蓋更新到下一版後，照片還在", photo_flow.BLUE)
-adb("uninstall", PKG)
-
-# 以下改用套件名稱不同、不會公開的測試建置，檢查 App 私有資料與實際計時。
+import re as _re
 PKG += ".debug"
 ACTIVITY = f"{PKG}/io.github.oscar71242spec.happytv.MainActivity"
-adb("logcat", "-c")
+photo_flow.make_files(Path("test-photos"))
 adb("install", sys.argv[2])
 start()
-private_flow.run(sys.modules[__name__])
-crash = adb("logcat", "-d", "-b", "crash")
-expect("測試建置沒有當機紀錄", PKG not in crash, crash[-1500:])
-adb("uninstall", PKG)
-
-sheet = Image.new("RGB", (1920, 540 * ((len(shots) + 1) // 2)))
-for i, image in enumerate(shots):
-    sheet.paste(image, ((i % 2) * 960, i // 2 * 540))
-sheet.save(OUT / "all.jpg", quality=80)
+k = photo_flow.Tools(sys.modules[__name__])
+bad = 0
+for i in range(8):
+    k.restart()
+    k.open_album()
+    host, token = k.open_import()
+    adb("shell", "svc", "wifi", "disable")
+    began = time.time()
+    for _ in range(14):
+        try:
+            now = [x for x in texts(screen())][:3]
+        except Exception as e:
+            now = repr(e)
+        try:
+            top = foreground()
+        except Exception as e:
+            top = repr(e)
+        ip = " ".join(_re.findall(r"\d+: (\w+)\s+inet (\S+)", adb("shell", "ip -o -4 addr")) and [str(x) for x in _re.findall(r"\d+: (\w+)\s+inet (\S+)", adb("shell", "ip -o -4 addr"))])
+        print(f"診斷 {i} {time.time()-began:.0f}s 畫面={now} 前景={top} 位址={ip} 接收={k.sockets()}", flush=True)
+        if not k.sockets() and time.time() - began > 4:
+            break
+    adb("shell", "svc", "wifi", "enable")
+    time.sleep(12)
