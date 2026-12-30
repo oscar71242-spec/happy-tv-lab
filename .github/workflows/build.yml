@@ -77,7 +77,7 @@ jobs:
               echo "apk-sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
               echo "cert-sha256: $CERT"
               python3 scripts/verify_apk.py "$1/manifest.txt" "$PKG"
-              "$BT/aapt2" dump permissions "$APK"
+              "$BT/aapt2" dump permissions "$APK" | sed 's/^/  /'
             } > "$1/report.txt"
           }
           mkdir -p dist next
