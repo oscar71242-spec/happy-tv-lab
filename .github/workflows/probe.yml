@@ -8,19 +8,10 @@ jobs:
     steps:
       - shell: bash
         run: |
-          curl -fsSL -o r.xml https://dl.google.com/android/repository/repository2-3.xml
+          curl -fsSL -o bt.zip https://dl.google.com/android/repository/build-tools_r36_windows.zip
+          echo "R $(sha1sum bt.zip)"; echo "R $(sha256sum bt.zip)"; echo "R $(stat -c %s bt.zip)"
           python - <<'PY'
-          import re
-          s=open('r.xml',encoding='utf-8').read()
-          for m in re.finditer(r'<remotePackage path="(build-tools;[^"]+)".*?</remotePackage>',s,re.S):
-              b=m[0]
-              if re.search(r'rc|alpha|beta|preview',m[1]) : continue
-              if not re.search(r'build-tools;3[5-9]',m[1]): continue
-              for a in re.findall(r'<archive>.*?</archive>',b,re.S):
-                  if '<host-os>windows' in a: print('BT',m[1],re.findall(r'<(size|checksum[^>]*|url)>([^<]+)',a),re.findall(r'uses-license ref="([^"]+)',b))
+          import zipfile
+          z=zipfile.ZipFile('bt.zip'); print('R top',{n.split('/')[0] for n in z.namelist()})
+          print('R',[n for n in z.namelist() if n.endswith(('apksigner.jar','zipalign.exe','pthread-1.dll'))], sum(i.file_size for i in z.infolist()))
           PY
-          J=https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_windows_hotspot_17.0.21.1_2.zip
-          curl -fsSL -o jre.zip "$J"; curl -fsSL "$J.sha256.txt"; sha256sum jre.zip; stat -c %s jre.zip
-          unzip -l jre.zip | grep -E 'bin/(java|keytool).exe|legal/java.base/LICENSE| files'
-          unzip -q jre.zip; ls; du -sm jdk*
-          for v in 36.1.0 36; do U=https://dl.google.com/android/repository/build-tools_r${v}_windows.zip; curl -fsSL -o bt.zip "$U" && { echo "$U"; sha1sum bt.zip; sha256sum bt.zip; stat -c %s bt.zip; unzip -l bt.zip | grep -E 'apksigner.jar|zipalign.exe|winpthread|NOTICE|aapt2.exe| files'; } || echo "no $v"; done
