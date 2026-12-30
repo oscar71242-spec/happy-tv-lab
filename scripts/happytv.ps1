@@ -164,16 +164,6 @@ if ($Command -eq "sign") {
             if (@($report | Where-Object { $_ -clike "${key}: *" }).Count -ne 1 -or $report -cnotcontains $line) { throw "報告和核對碼不一致（$key），沒有簽章。" }
         }
 
-        $out = Join-Path $work "out"
-        New-Item -ItemType Directory $out | Out-Null
-        $apk = "$out\tv.apk"
-        $signArgs = "-jar", $jar, "sign", "--ks", $pfx, "--ks-type", "PKCS12", "--v1-signing-enabled", "false", "--v2-signing-enabled", "true",
-            "--v3-signing-enabled", "true", "--v4-signing-enabled", "false", "--out", $apk, "$in\tv.apk"
-        Write-Host "接下來請輸入金鑰密碼（輸入時不會顯示任何字）。"
-        # 不可以接走這個指令的輸出，否則密碼會顯示在畫面上。
-        if ($rehearsal) { Get-Content -LiteralPath $RehearsalInput | & $java $signArgs } else { & $java $signArgs }
-        if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $apk)) { throw "簽章失敗，密碼可能不對。沒有留下任何輸出。" }
-
         function Get-Signer([string]$path) {
             $text = @(& $java -jar $jar verify --verbose --print-certs --min-sdk-version 28 $path)
             if ($LASTEXITCODE) { throw "簽章驗證沒有通過。" }
@@ -186,6 +176,22 @@ if ($Command -eq "sign") {
             $found[0]
         }
         if ((Get-Signer "$in\tv.apk") -eq $print) { throw "測試版不應該使用固定金鑰。" }
+
+        $out = Join-Path $work "out"
+        New-Item -ItemType Directory $out | Out-Null
+        $apk = "$out\tv.apk"
+        $signArgs = "-jar", $jar, "sign", "--ks", $pfx, "--ks-type", "PKCS12", "--v1-signing-enabled", "false", "--v2-signing-enabled", "true",
+            "--v3-signing-enabled", "true", "--v4-signing-enabled", "false", "--out", $apk, "$in\tv.apk"
+        Write-Host "接下來請輸入金鑰密碼（輸入時不會顯示任何字）。"
+        # 不可以接走這個指令的輸出，否則密碼會顯示在畫面上。
+        if ($rehearsal) {
+            # 避免 Windows 在轉接的密碼前面多加看不見的字元；正式操作由 apksigner 直接詢問，不經過這裡。
+            $OutputEncoding = New-Object Text.ASCIIEncoding
+            [Console]::InputEncoding = New-Object Text.ASCIIEncoding
+            Get-Content -LiteralPath $RehearsalInput | & $java $signArgs
+        } else { & $java $signArgs }
+        if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $apk)) { throw "簽章失敗，密碼可能不對。沒有留下任何輸出。" }
+
         if ((Get-Signer $apk) -ne $print -or -not $v3) { throw "簽章不是預期的固定金鑰。" }
         & "$bt\zipalign.exe" -c 4 $apk
         if ($LASTEXITCODE) { throw "檔案對齊檢查沒有通過。" }
