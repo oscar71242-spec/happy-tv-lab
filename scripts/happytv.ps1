@@ -165,7 +165,7 @@ if ($Command -eq "sign") {
         }
 
         function Get-Signer([string]$path) {
-            $text = @(& $java -jar $jar verify --verbose --print-certs --min-sdk-version 28 $path)
+            $text = @(& $java -jar $jar verify --verbose --print-certs --min-sdk-version 24 $path)
             if ($LASTEXITCODE) { throw "簽章驗證沒有通過。" }
             foreach ($need in "Verified using v2 scheme (APK Signature Scheme v2): true", "Number of signers: 1") {
                 if ($text -cnotcontains $need) { throw "簽章驗證結果不符：$need" }

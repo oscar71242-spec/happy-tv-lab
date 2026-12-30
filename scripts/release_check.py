@@ -63,11 +63,14 @@ def contents(apk):
         return [(i.filename, i.compress_type, z.read(i)) for i in z.infolist()]
 
 
-def fingerprint(apk):
-    done = subprocess.run([tool("apksigner"), "verify", "--verbose", "--print-certs", "--min-sdk-version", "28", str(apk)],
+def fingerprint(apk, schemes=("v2",)):
+    """用較低的系統版本驗證，apksigner 才會同時檢查 v2 與 v3。"""
+    done = subprocess.run([tool("apksigner"), "verify", "--verbose", "--print-certs", "--min-sdk-version", "24", str(apk)],
                           capture_output=True, text=True)
     need(done.returncode == 0, "簽章驗證沒有通過")
     need("Number of signers: 1" in done.stdout.splitlines(), "簽章者不是剛好一位")
+    for v in schemes:
+        need(re.search(rf"^Verified using {v} scheme .*: true$", done.stdout, re.M), f"沒有有效的 {v} 簽章")
     found = set(re.findall(r"certificate SHA-256 digest: ([0-9a-f]{64})", done.stdout))
     need(len(found) == 1, "簽章憑證的數量不對")
     return found.pop()
@@ -106,7 +109,7 @@ def check(public, tested, run, assets, commit, pin):
     need(contents(tested / "tv.apk") == contents(apk), "公開 APK 的內容和測試版不同")
     expected = Path(pin).read_text().strip() if Path(pin).exists() else ""
     need(re.fullmatch(r"[0-9a-f]{64}", expected), "專案還沒有登記固定簽章指紋")
-    need(fingerprint(apk) == expected == r.get("cert-sha256"), "簽章指紋不符")
+    need(fingerprint(apk, ("v2", "v3")) == expected == r.get("cert-sha256"), "簽章指紋不符")
     need(fingerprint(tested / "tv.apk") != expected, "測試版不應該使用固定金鑰")
     dump = subprocess.run([tool("aapt2"), "dump", "xmltree", "--file", "AndroidManifest.xml", str(apk)],
                           check=True, capture_output=True, text=True).stdout
