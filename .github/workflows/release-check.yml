@@ -1,0 +1,27 @@
+name: 公開後核對
+# 負責人在 GitHub 發布頁附上桌電簽章的檔案並發布後執行。只能讀取，沒有任何金鑰。
+on:
+  push:
+    tags: ["t[0-9]+"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - name: 從公開網址重新下載並核對
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          API="repos/$GITHUB_REPOSITORY"
+          python3 scripts/release_check.py fetch "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" public
+          RUN=$(python3 scripts/release_check.py run public)
+          gh api "$API/actions/runs/$RUN" > run.json
+          gh api "$API/releases/tags/$GITHUB_REF_NAME" -q .assets > assets.json
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n release-files -D tested
+          python3 scripts/release_check.py check public tested run.json assets.json "$GITHUB_SHA" release-cert.txt | tee -a "$GITHUB_STEP_SUMMARY"

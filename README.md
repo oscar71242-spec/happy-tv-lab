@@ -9,3 +9,12 @@
 - `scripts/verify_apk.py` 檢查權限、對外元件、偵錯旗標、主畫面與開機啟動；`scripts/no_outbound.py` 檢查沒有主動連線的程式。
 
 背景與測試圖片皆為原創；私人照片不得放入本專案。
+
+## 簽章與發布
+
+專案與 GitHub Actions 都沒有正式金鑰。
+
+1. 雲端建置並測試，產出 `release-files` 與核對碼。
+2. 複審通過後，負責人在自己的 Windows 桌電用 `scripts/happytv.ps1` 簽章。
+3. 負責人把簽章後的 `tv.apk`、`report.txt` 附在預發布頁。
+4. `release-check.yml` 從公開網址重新下載核對；沒有通過就不要安裝。
